@@ -1,4 +1,4 @@
-"""Shared helpers for Keryx Mining OS (stage 1): paths, config, profile, GitHub releases, safe downloads."""
+"""Shared helpers for Keryx Mining OS: paths, config, miner profile, GitHub releases, safe downloads, signatures."""
 import hashlib
 import json
 import os
@@ -10,6 +10,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 
 ROOT = os.environ.get("KERYX_ROOT", "")            # only set by the tests, to run everything inside a temp folder
 OPT = ROOT + "/opt/keryx"
@@ -18,20 +19,22 @@ VAR = ROOT + "/var/lib/keryx"
 RIG_FILE = ETC + "/rig.json"
 STATE_FILE = VAR + "/os-state.json"
 UPDATE_FILE = VAR + "/update.json"                 # read by humans and (later) by Sentinel for the update notice
-LOCAL_PROFILE = OPT + "/miner-profile.json"
+LOCAL_PROFILE = OPT + "/bin/miner-profile.json"     # ships (signed) with the OS tools
+OLD_PROFILE = OPT + "/miner-profile.json"         # stage 1 location
 MODELS = VAR + "/models"
 LOGS = VAR + "/logs"
 MINER_LOG = LOGS + "/keryx-miner.log"
 MINER_DIR = OPT + "/miner"
 SENTINEL_DIR = OPT + "/sentinel"
+SENTINEL_USER = "keryx-dash"                       # Sentinel runs as its own user: it cannot read the miner's escrow key
 
-PROFILE_URL = os.environ.get(
-    "KERYX_PROFILE_URL",
-    "https://raw.githubusercontent.com/neuralmarscore/keryx-mining-os/main/miner-profile.json")
+ESCROW_DIR = VAR + "/miner-state"                 # the official miner's escrow key and state: survives miner updates
+SIGNING_KEY = ETC + "/release-signing.pub"         # Ed25519 public key that OS updates must be signed with
+SHIPPED_KEY = OPT + "/bin/release-signing.pub"    # copy that came with the tools; only used if SIGNING_KEY is missing
 OS_REPO = os.environ.get("KERYX_OS_REPO", "neuralmarscore/keryx-mining-os")
 API = os.environ.get("KERYX_GITHUB_API", "https://api.github.com")
 ALLOWED_HOSTS = {"github.com", "api.github.com", "objects.githubusercontent.com",
-                 "release-assets.githubusercontent.com", "raw.githubusercontent.com", "codeload.github.com"}
+                 "release-assets.githubusercontent.com", "codeload.github.com"}
 UA = {"User-Agent": "KeryxMiningOS", "Accept": "application/vnd.github+json"}
 
 
@@ -72,15 +75,31 @@ def fetch(url, timeout=30):
 
 
 def profile():
-    """Remote profile (so a miner change only needs one edited file), falling back to the last good local copy."""
-    try:
-        p = json.loads(fetch(PROFILE_URL, timeout=15).decode())
-        if isinstance(p, dict) and isinstance(p.get("miner"), dict) and p["miner"].get("repo"):
-            save_json(LOCAL_PROFILE, p)
-            return p
-    except Exception as e:
-        log(f"profile: using local copy ({e})")
-    return load_json(LOCAL_PROFILE)
+    """The miner profile that came with the installed OS tools. It is never fetched on its own from the internet:
+    a change to it only arrives inside a signed OS update, so nobody can switch the miner or its arguments remotely."""
+    p = load_json(LOCAL_PROFILE) or load_json(OLD_PROFILE)
+    if isinstance(p.get("miner"), dict) and not isinstance(p.get("miners"), dict):     # stage 1 profile (one miner)
+        p = {**p, "default_miner": "suprnova", "miners": {"suprnova": {"name": "keryx-miner-supr (Suprnova)", **p["miner"]}}}
+    return p
+
+
+def miner_kind(prof=None, rigcfg=None, st=None):
+    """Which miner this rig runs: its own choice, else the one it already has, else the profile's default."""
+    prof = prof if prof is not None else profile()
+    miners = prof.get("miners", {})
+    for cand in ((rigcfg if rigcfg is not None else rig()).get("miner"),
+                 (st if st is not None else state()).get("miner_kind"),
+                 "suprnova" if (st if st is not None else state()).get("miner_version") else None,
+                 prof.get("default_miner")):
+        if cand in miners:
+            return cand
+    return next(iter(miners), None)
+
+
+def miner_profile(prof=None, rigcfg=None):
+    prof = prof if prof is not None else profile()
+    kind = miner_kind(prof, rigcfg)
+    return kind, (prof.get("miners", {}).get(kind) or {})
 
 
 def rig():
@@ -136,7 +155,10 @@ def miner_line(prof, rigcfg):
     """'modern' for sm_75+ (RTX 20 and newer), 'legacy' if any card is older. The rig config can force one."""
     if rigcfg.get("line") in ("modern", "legacy"):
         return rigcfg["line"]
-    limit = float(prof["miner"].get("legacy_below_compute", 7.5))
+    m = miner_profile(prof, rigcfg)[1]
+    if "legacy_below_compute" not in m:
+        return "modern"                             # one build for every card (official miner)
+    limit = float(m["legacy_below_compute"])
     caps = [c for _, c, _ in gpus()]
     return "legacy" if caps and min(caps) < limit else "modern"
 
@@ -188,6 +210,20 @@ def download_verified(release, asset_name, checksums_name, dest_dir):
 def safe_extract(tar_path, dest):
     """Extract without letting any entry escape dest (no absolute paths, no '..', no links pointing outside)."""
     dest = os.path.realpath(dest)
+    if zipfile.is_zipfile(tar_path):
+        with zipfile.ZipFile(tar_path) as z:
+            for info in z.infolist():
+                target = os.path.realpath(os.path.join(dest, info.filename))
+                if not (target == dest or target.startswith(dest + os.sep)):
+                    raise RuntimeError(f"unsafe path in archive: {info.filename}")
+                if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                    raise RuntimeError(f"unsupported link in archive: {info.filename}")
+            for info in z.infolist():
+                path = z.extract(info, dest)
+                mode = (info.external_attr >> 16) & 0o777
+                if mode and not info.is_dir():
+                    os.chmod(path, mode & 0o755)
+        return
     with tarfile.open(tar_path) as t:
         for m in t.getmembers():
             target = os.path.realpath(os.path.join(dest, m.name))
@@ -200,6 +236,17 @@ def safe_extract(tar_path, dest):
             elif not (m.isfile() or m.isdir()):
                 raise RuntimeError(f"unsupported entry in archive: {m.name}")
         t.extractall(dest)
+
+
+def verify_signature(path, sig_path, key=None):
+    """True if sig_path is a valid Ed25519 signature of the file at path, made with the release signing key.
+    Uses the openssl command line, which every Ubuntu has, so no extra Python package is needed."""
+    key = key or SIGNING_KEY
+    if not os.path.isfile(key):
+        raise RuntimeError(f"no release signing key at {key}, OS updates are switched off")
+    p = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", key, "-rawin", "-in", path, "-sigfile", sig_path],
+                       capture_output=True, text=True)
+    return p.returncode == 0 and "Signature Verified Successfully" in p.stdout
 
 
 def lan_ip():
@@ -218,14 +265,19 @@ def write_rig(cfg):
     save_json(RIG_FILE, cfg, mode=0o640)
     path = os.path.join(VAR, "sentinel", "sentinel_state.json")
     st = load_json(path)
-    st.update(address=cfg["wallet"], mode="Pool" if cfg["mode"] == "pool" else "Solo", miner_build="fork",
-              miner_api="http://127.0.0.1:4067/mmpos", no_node=cfg["mode"] == "pool")
+    kind = miner_kind(rigcfg=cfg)
+    st.update(address=cfg["wallet"], mode="Pool" if cfg["mode"] == "pool" else "Solo", no_node=cfg["mode"] == "pool",
+              miner_build="fork" if kind == "suprnova" else "official")
+    if kind == "suprnova":
+        st["miner_api"] = "http://127.0.0.1:4067/mmpos"
+    else:
+        st.pop("miner_api", None)
     if cfg.get("node_ws"):
         st["node_ws"] = cfg["node_ws"]
     save_json(path, st)
     if not ROOT:
         subprocess.run(["chgrp", "keryx", RIG_FILE], check=False)
-        subprocess.run(["chown", "-R", "keryx:keryx", os.path.dirname(path)], check=False)
+        subprocess.run(["chown", "-R", f"{SENTINEL_USER}:keryx", os.path.dirname(path)], check=False)
 
 
 def systemctl(*args):

@@ -61,7 +61,7 @@ def main():
         print("please run with sudo:  sudo keryx-setup")
         return 1
     old = k.rig()
-    prof = k.load_json(k.LOCAL_PROFILE) or k.profile()
+    prof = k.profile()
     print(f"\n{B}{G}KERYX MINING OS{R} {D}· setup · powered by Node Sentinel{R}\n")
 
     # 1 GPUs
@@ -70,8 +70,7 @@ def main():
         print(f"{B}GPUs found{R}")
         for i, (name, cap, drv) in enumerate(gp):
             print(f"  GPU {i}: {name}  (compute {cap}, driver {drv})")
-        line = "legacy" if min(c for _, c, _ in gp) < float(prof.get("miner", {}).get("legacy_below_compute", 7.5)) else "modern"
-        print(f"  -> miner build: {G}{line}{R}\n")
+        print()
     else:
         print("No NVIDIA GPU found (nvidia-smi missing or no driver). The miner needs one.\n")
 
@@ -91,8 +90,14 @@ def main():
         ("solo-net", "Solo, with a Keryx node somewhere in my home network (e.g. a mini PC)"),
         ("solo-local", "Solo, with a node on this rig" + (" (found one running)" if local_node else " (must already be installed)")),
     ], {"pool": 1, "solo": 2}.get(old.get("mode"), 1))
-    m = prof.get("miner", {})
-    cfg = {"wallet": wallet, "worker": worker}
+    miners = prof.get("miners", {})
+    names = list(miners)
+    default = old.get("miner") or prof.get("default_miner")
+    print(f"\n{B}Miner{R}")
+    kind = choose("Which miner?", [(v, miners[v].get("name", v) + (" (recommended)" if v == prof.get("default_miner") else ""))
+                                   for v in names], (names.index(default) + 1) if default in names else 1)
+    m = miners.get(kind, {})
+    cfg = {"wallet": wallet, "worker": worker, "miner": kind}
     if mode == "pool":
         cfg.update(mode="pool", server=ask("Pool URL", old.get("server") if old.get("mode") == "pool" else m.get("pool_default", ""),
                                            lambda v: v.startswith(("stratum+tcp://", "stratum+ssl://"))), node_ws="")
@@ -113,8 +118,8 @@ def main():
     print(f"\n{B}AI model tier{R}")
     cfg["tier"] = choose("Which model size?", [
         ("auto", "auto: each GPU gets the biggest model it can hold (recommended)"),
-        ("very-light", "very-light (needs ~7 GB VRAM)"), ("light", "light (~11 GB)"),
-        ("default", "default (~15 GB)"), ("high", "high (~22 GB)"), ("very-high", "very-high (~28 GB)"),
+        ("very-light", "very-light (needs 8 GB VRAM)"), ("light", "light (12 GB)"),
+        ("default", "default (16 GB)"), ("high", "high (24 GB)"), ("very-high", "very-high (32 GB)"),
     ], 1)
     cfg["extra_args"] = ask("Extra miner arguments (optional)", old.get("extra_args", ""))
     cfg["auto_update"] = ask("Install miner updates automatically? (y/n)", "y" if old.get("auto_update", True) else "n",

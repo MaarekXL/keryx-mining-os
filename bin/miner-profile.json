@@ -1,0 +1,49 @@
+{
+  "profile_version": 2,
+  "_comment": "Everything the rig needs to know about the miners. This file only reaches rigs inside a signed OS release, never on its own.",
+  "default_miner": "official",
+  "miners": {
+    "official": {
+      "name": "Keryx Labs keryx-miner (official)",
+      "repo": "Keryx-Labs/keryx-miner",
+      "asset": "keryx-miner-{tag}-linux-amd64.zip",
+      "checksums_asset": "",
+      "start": "keryx-miner",
+      "min_driver": 595,
+      "args": ["-s", "{server}", "--mining-address", "{address}", "--models-dir", "{models}",
+               "--escrow-key-file", "{state}/escrow.key", "--escrow-state-file", "{state}/escrow_state.json",
+               "--stats-bind", "127.0.0.1", "--stats-port", "4067"],
+      "tier_flags": {"auto": [], "very-light": ["--very-light"], "light": ["--light"], "default": [],
+                     "high": ["--high"], "very-high": ["--very-high"], "max": ["--max"]},
+      "pool_default": "stratum+tcp://krx.suprnova.cc:4401",
+      "solo_default": "grpc://127.0.0.1:22110",
+      "api": "http://127.0.0.1:4067/v1/miner/stats",
+      "healthy_after_seconds": 90,
+      "stop_signal": "SIGINT"
+    },
+    "suprnova": {
+      "name": "keryx-miner-supr (Suprnova fork)",
+      "repo": "ocminer/keryx-miner-supr",
+      "asset": "keryx-miner-supr-{line}-{version}-linux-x86_64.tar.gz",
+      "checksums_asset": "SHA256SUMS-{line}.txt",
+      "folder": "keryx-miner-supr-{line}",
+      "start": "run.sh",
+      "legacy_below_compute": 7.5,
+      "min_driver": 570,
+      "args": ["-a", "{address}", "-s", "{server}", "--tier", "{tier}",
+               "--model-dir", "{models}", "--api-bind", "127.0.0.1:4067", "--no-tui"],
+      "pool_default": "stratum+tcp://krx.suprnova.cc:4401",
+      "solo_default": "grpc://127.0.0.1:22110",
+      "api": "http://127.0.0.1:4067/stats",
+      "healthy_after_seconds": 90,
+      "stop_signal": "SIGINT"
+    }
+  },
+  "sentinel": {
+    "repo": "neuralmarscore/keryx-node-sentinel",
+    "port": 8501
+  },
+  "os": {
+    "repo": "neuralmarscore/keryx-mining-os"
+  }
+}

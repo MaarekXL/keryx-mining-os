@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Signs a Keryx Mining OS release, so rigs accept it as an update. Run it on YOUR computer, never on GitHub.
+
+Once (makes your signing key; keep the .key file and its password safe, and make a backup):
+    pip install cryptography
+    python tools/sign-release.py keygen
+
+For every release (after the tag exists, e.g. v0.2.0, and VERSION in that tag says 0.2.0):
+    python tools/sign-release.py sign v0.2.0
+    -> dist/keryx-mining-os-tools-0.2.0.tar.gz and .tar.gz.sig: upload both files to the GitHub release.
+
+Rigs only install OS updates whose package is signed with the private key that belongs to bin/release-signing.pub.
+The private key never goes to GitHub, so a hacked GitHub account alone cannot take over the rigs.
+"""
+import getpass
+import os
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PUB = os.path.join(REPO, "bin", "release-signing.pub")
+KEY = os.environ.get("KERYX_SIGNING_KEY", os.path.join(os.path.expanduser("~"), ".keryx", "keryx-release-signing.key"))
+
+try:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+except ImportError:
+    sys.exit("Please install the helper package first:  pip install cryptography")
+
+
+def keygen():
+    if os.path.exists(KEY):
+        sys.exit(f"There already is a key at {KEY}. Delete it first if you really want a new one "
+                 "(rigs that trust the old key will then not accept updates any more).")
+    pw = getpass.getpass("New password for the signing key: ")
+    if len(pw) < 10 or pw != getpass.getpass("Repeat the password: "):
+        sys.exit("Passwords differ or are shorter than 10 characters.")
+    k = Ed25519PrivateKey.generate()
+    os.makedirs(os.path.dirname(KEY), exist_ok=True)
+    with open(KEY, "wb") as f:
+        f.write(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.BestAvailableEncryption(pw.encode())))
+    try:
+        os.chmod(KEY, 0o600)
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(PUB), exist_ok=True)
+    with open(PUB, "wb") as f:
+        f.write(k.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    print(f"Private key (keep secret, make a backup): {KEY}")
+    print(f"Public key (commit and push this one):    {PUB}")
+
+
+def sign(tag):
+    ver = tag[1:] if tag[:1] in "vV" else tag
+    inner = subprocess.run(["git", "-C", REPO, "show", f"{tag}:VERSION"], capture_output=True, text=True)
+    if inner.returncode != 0:
+        sys.exit(f"Tag {tag} not found here. Run 'git fetch --tags' first.")
+    if inner.stdout.strip() != ver:
+        sys.exit(f"VERSION in {tag} says {inner.stdout.strip()!r}, expected {ver!r}. Fix VERSION, then tag again.")
+    os.makedirs(os.path.join(REPO, "dist"), exist_ok=True)
+    out = os.path.join(REPO, "dist", f"keryx-mining-os-tools-{ver}.tar.gz")
+    subprocess.run(["git", "-C", REPO, "archive", "--format=tar.gz", f"--prefix=keryx-mining-os-{ver}/", "-o", out, tag], check=True)
+    with open(KEY, "rb") as f:
+        key = serialization.load_pem_private_key(f.read(), getpass.getpass("Password of the signing key: ").encode())
+    data = open(out, "rb").read()
+    sig = key.sign(data)
+    key.public_key().verify(sig, data)
+    pub = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    if os.path.exists(PUB) and open(PUB, "rb").read().strip() != pub.strip():
+        sys.exit(f"This key does not match {PUB}. Rigs would refuse the update.")
+    with open(out + ".sig", "wb") as f:
+        f.write(sig)
+    print(f"Signed. Upload both files to the GitHub release {tag}:\n  {out}\n  {out}.sig")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "keygen":
+        keygen()
+    elif len(sys.argv) >= 3 and sys.argv[1] == "sign":
+        sign(sys.argv[2])
+    else:
+        print(__doc__)
