@@ -5,7 +5,7 @@
 #
 #   sudo bash image/build-image.sh <version> [out-dir]      (run from the repository root, on Ubuntu)
 #
-# Node Sentinel is taken from its latest GitHub release (KERYX_SENTINEL_TAG=v0.26.2 picks one, KERYX_SENTINEL_DIR=<checkout> uses a local copy).
+# Node Sentinel is taken from its latest signed GitHub release (KERYX_SENTINEL_TAG=v0.27.0 picks one, KERYX_SENTINEL_DIR=<checkout> uses a local copy).
 #
 # Result: keryx-mining-os-<version>.img.xz and .img.xz.sha256 . Flash with balenaEtcher or Rufus.
 set -euo pipefail
@@ -145,10 +145,9 @@ mkdir -p "$MNT/opt/keryx/sentinel/app"
 if [ -n "${KERYX_SENTINEL_DIR:-}" ]; then
   SDIR="$KERYX_SENTINEL_DIR"
 else
-  STAG="${KERYX_SENTINEL_TAG:-$(curl -fsSL "https://api.github.com/repos/$SENTINEL_REPO/releases/latest" | python3 -c 'import json,sys;print(json.load(sys.stdin)["tag_name"])')}"
-  echo "   Node Sentinel $STAG"
-  SDIR="$WORK/sentinel"; mkdir -p "$SDIR"
-  curl -fsSL "https://codeload.github.com/$SENTINEL_REPO/tar.gz/refs/tags/$STAG" | tar -C "$SDIR" --strip-components=1 -xzf -
+  [ -f "$REPO/bin/release-signing.pub" ] || { echo "bin/release-signing.pub is missing, cannot check Node Sentinel"; exit 1; }
+  SDIR="$WORK/sentinel"
+  python3 "$REPO/image/fetch-sentinel.py" "$SENTINEL_REPO" "${KERYX_SENTINEL_TAG:-latest}" "$REPO/bin/release-signing.pub" "$SDIR"
 fi
 [ -f "$SDIR/app.py" ] || { echo "Node Sentinel not found in $SDIR"; exit 1; }
 tar -C "$SDIR" --exclude=.git --exclude=dist --exclude='*.db' --exclude=sentinel_state.json --exclude=__pycache__ -cf - . \

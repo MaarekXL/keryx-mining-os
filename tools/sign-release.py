@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Signs a Keryx Mining OS release, so rigs accept it as an update. Run it on YOUR computer, never on GitHub.
+"""Signs a Keryx Mining OS or Node Sentinel release, so rigs and dashboards accept it as an update.
+Run it on YOUR computer, never on GitHub.
 
 Works with just Python (git is optional). Once (makes your signing key; keep the .key file and its password safe,
 and make a backup):
@@ -11,12 +12,21 @@ For every release (after the tag exists, e.g. v0.2.0, and VERSION in that tag sa
     python sign-release.py sign v0.2.0
     -> dist/keryx-mining-os-tools-0.2.0.tar.gz and .tar.gz.sig: upload both files to the GitHub release.
 
-Rigs only install OS updates whose package is signed with the private key that belongs to bin/release-signing.pub.
+For every Node Sentinel release (after GitHub has attached the Windows and Linux zips to it, e.g. v0.27.0):
+    python sign-release.py sentinel v0.27.0
+    -> dist/sentinel-0.27.0/: upload all three files (SHA256SUMS, SHA256SUMS.sig, keryx-node-sentinel-0.27.0.tar.gz)
+       to that Sentinel release.
+
+Rigs only install OS and Sentinel updates, and the Sentinel program only updates itself, if they are signed with the
+private key that belongs to bin/release-signing.pub.
 The private key never goes to GitHub, so a hacked GitHub account alone cannot take over the rigs.
 """
 import getpass
+import hashlib
 import io
+import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -27,6 +37,8 @@ PUB = os.path.join(REPO, "bin", "release-signing.pub")
 KEY = os.environ.get("KERYX_SIGNING_KEY", os.path.join(os.path.expanduser("~"), ".keryx", "keryx-release-signing.key"))
 PUB_COPY = os.path.join(os.path.dirname(KEY), "release-signing.pub")
 GITHUB_REPO = "neuralmarscore/keryx-mining-os"
+SENTINEL_REPO = "neuralmarscore/keryx-node-sentinel"
+SENTINEL_ZIPS = ("KeryxNodeSentinel-windows.zip", "KeryxNodeSentinel-linux.zip")
 
 try:
     from cryptography.hazmat.primitives import serialization
@@ -87,18 +99,70 @@ def sign(tag):
     if inner != ver:
         os.remove(out)
         sys.exit(f"VERSION in {tag} says {inner!r}, expected {ver!r}. Fix VERSION, then tag again.")
+    _sign_file(out)
+    print(f"Signed. Upload both files to the GitHub release {tag}:\n  {out}\n  {out}.sig")
+
+
+def _sign_file(path):
+    """Writes path + ".sig" (raw 64-byte Ed25519 signature of the file)."""
     with open(KEY, "rb") as f:
         key = serialization.load_pem_private_key(f.read(), getpass.getpass("Password of the signing key: ").encode())
-    data = open(out, "rb").read()
-    sig = key.sign(data)
-    key.public_key().verify(sig, data)
     pub = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
     for known in (PUB, PUB_COPY):
         if os.path.exists(known) and open(known, "rb").read().strip() != pub.strip():
             sys.exit(f"This key does not match {known}. Rigs would refuse the update.")
-    with open(out + ".sig", "wb") as f:
+    data = open(path, "rb").read()
+    sig = key.sign(data)
+    key.public_key().verify(sig, data)
+    with open(path + ".sig", "wb") as f:
         f.write(sig)
-    print(f"Signed. Upload both files to the GitHub release {tag}:\n  {out}\n  {out}.sig")
+
+
+def _download(url, what):
+    print(f"Downloading {what} ...")
+    req = urllib.request.Request(url, headers={"User-Agent": "keryx-sign-release"})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        return r.read()
+
+
+def sign_sentinel(tag):
+    """Signs a Node Sentinel release: a checksum list (SHA256SUMS) of its Windows/Linux zips and of its source,
+    plus the source itself as a fixed file (the Mining OS installs Sentinel from it)."""
+    ver = tag[1:] if tag[:1] in "vV" else tag
+    rel = json.loads(_download(f"https://api.github.com/repos/{SENTINEL_REPO}/releases/tags/{tag}", f"release {tag}"))
+    assets = {a["name"]: a for a in rel.get("assets", [])}
+    missing = [z for z in SENTINEL_ZIPS if z not in assets]
+    if missing:
+        sys.exit(f"The release {tag} has no {', '.join(missing)} yet. Wait until GitHub has built them "
+                 "(Actions tab, 'Build standalone'), then run this again.")
+    out_dir = os.path.join(os.getcwd(), "dist", f"sentinel-{ver}")
+    os.makedirs(out_dir, exist_ok=True)
+    lines = [f"keryx-node-sentinel {ver}"]
+    for z in SENTINEL_ZIPS:
+        data = _download(assets[z]["browser_download_url"], z)
+        sha = hashlib.sha256(data).hexdigest()
+        gh = (assets[z].get("digest") or "").split(":", 1)[-1].lower()
+        if gh and gh != sha:
+            sys.exit(f"{z}: download does not match the checksum GitHub lists. Try again.")
+        lines.append(f"{sha}  {z}")
+    src = _download(f"https://codeload.github.com/{SENTINEL_REPO}/tar.gz/refs/tags/{tag}", f"source of {tag}")
+    with tarfile.open(fileobj=io.BytesIO(src)) as t:
+        core = [m for m in t.getmembers() if m.name.count("/") == 2 and m.name.endswith("/sentinel/core.py")]
+        text = t.extractfile(core[0]).read().decode() if core else ""
+    m = re.search(r'^APP_VERSION = "([^"]+)"', text, re.M)
+    if not m or m.group(1) != ver:
+        sys.exit(f"APP_VERSION in {tag} says {m.group(1) if m else '?'!r}, expected {ver!r}. Fix it, then tag again.")
+    src_name = f"keryx-node-sentinel-{ver}.tar.gz"
+    with open(os.path.join(out_dir, src_name), "wb") as f:
+        f.write(src)
+    lines.append(f"{hashlib.sha256(src).hexdigest()}  {src_name}")
+    sums = os.path.join(out_dir, "SHA256SUMS")
+    with open(sums, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    _sign_file(sums)
+    print(f"Signed. Upload these three files to the Sentinel release {tag}:")
+    for n in ("SHA256SUMS", "SHA256SUMS.sig", src_name):
+        print("  " + os.path.join(out_dir, n))
 
 
 if __name__ == "__main__":
@@ -106,5 +170,7 @@ if __name__ == "__main__":
         keygen()
     elif len(sys.argv) >= 3 and sys.argv[1] == "sign":
         sign(sys.argv[2])
+    elif len(sys.argv) >= 3 and sys.argv[1] == "sentinel":
+        sign_sentinel(sys.argv[2])
     else:
         print(__doc__)
