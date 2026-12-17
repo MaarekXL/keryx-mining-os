@@ -50,14 +50,15 @@ id keryx >/dev/null 2>&1 || useradd --system --home-dir /var/lib/keryx --shell /
 for g in video render; do getent group "$g" >/dev/null && usermod -aG "$g" keryx; done
 install -d -m 755 /opt/keryx /opt/keryx/bin /opt/keryx/miner /opt/keryx/sentinel /etc/keryx
 install -d -m 755 -o keryx -g keryx /var/lib/keryx /var/lib/keryx/models /var/lib/keryx/logs /var/lib/keryx/sentinel
-install -m 644 "$SRC/bin/keryxos.py" /opt/keryx/bin/
+install -m 644 "$SRC/bin/keryxos.py" "$SRC/bin/keryx-web-assets.json" "$SRC/bin/miner-profile.json" /opt/keryx/bin/
+[ -f "$SRC/bin/release-signing.pub" ] && install -m 644 "$SRC/bin/release-signing.pub" /opt/keryx/bin/
 for f in keryx-update keryx-setup keryx-miner-run; do install -m 755 "$SRC/bin/$f" /opt/keryx/bin/; done
 for f in keryx-update keryx-setup; do ln -sf "/opt/keryx/bin/$f" "/usr/local/bin/$f"; done
-[ -f /opt/keryx/miner-profile.json ] || install -m 644 "$SRC/miner-profile.json" /opt/keryx/
 install -m 644 "$SRC"/systemd/*.service "$SRC"/systemd/*.timer /etc/systemd/system/
 install -m 644 "$SRC/systemd/keryx-logrotate" /etc/logrotate.d/keryx
 touch /var/lib/keryx/logs/keryx-miner.log && chown keryx:keryx /var/lib/keryx/logs/keryx-miner.log
 systemctl daemon-reload
+/opt/keryx/bin/keryx-update migrate >/dev/null
 
 FREE_GB=$(df -BG --output=avail /var/lib/keryx/models | tail -1 | tr -dc 0-9)
 if [ "${FREE_GB:-0}" -lt 40 ]; then
@@ -73,7 +74,7 @@ say "Installing the miner (official release, checksum verified)"
 
 say "Installing Node Sentinel"
 /opt/keryx/bin/keryx-update sentinel || echo "  Sentinel install did not finish. Retry later with: sudo keryx-update sentinel"
-chown -R keryx:keryx /var/lib/keryx
+chown -R keryx:keryx /var/lib/keryx/models /var/lib/keryx/logs; /opt/keryx/bin/keryx-update migrate >/dev/null
 
 say "Starting services"
 systemctl enable --now keryx-sentinel.service keryx-update.timer >/dev/null

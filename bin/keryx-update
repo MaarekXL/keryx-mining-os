@@ -6,7 +6,8 @@
   keryx-update auto             check, and install if auto_update is on in /etc/keryx/rig.json (run by the timer)
   keryx-update rollback         go back to the previously installed miner
   keryx-update sentinel         install or update Node Sentinel
-  keryx-update os               update the Keryx OS tools from the latest keryx-mining-os release
+  keryx-update os               update the OS tools from the latest keryx-mining-os release (signature required)
+  keryx-update migrate          bring the rig's users and folders up to the current layout
   keryx-update status           show what is installed
 """
 import os
@@ -41,10 +42,11 @@ def installed():
 
 def check(prof=None, quiet=False):
     prof = prof or k.profile()
-    rel = k.latest_release(prof["miner"]["repo"])
+    kind, m = k.miner_profile(prof)
+    rel = k.latest_release(m["repo"])
     latest = k.version_of(rel["tag_name"])
-    cur = installed()
-    info = {"installed": cur, "latest": latest, "available": bool(cur is None or k.vtuple(latest) > k.vtuple(cur)),
+    cur = installed() if k.state().get("miner_kind", kind) == kind else None
+    info = {"miner": kind, "installed": cur, "latest": latest, "available": bool(cur is None or k.vtuple(latest) > k.vtuple(cur)),
             "notes_url": rel.get("html_url", ""), "checked": int(time.time()),
             "last_error": k.load_json(k.UPDATE_FILE).get("last_error", "")}
     k.save_json(k.UPDATE_FILE, info)
@@ -66,7 +68,8 @@ def _switch(target):
 def _healthy(prof):
     """The miner counts as started if the service stays up for the whole window and the stats API answers.
     The first start downloads the AI model (several GB), so we do not wait for a hashrate here."""
-    wait = int(prof["miner"].get("healthy_after_seconds", 90))
+    m = k.miner_profile(prof)[1]
+    wait = int(m.get("healthy_after_seconds", 90))
     api_ok = False
     end = time.time() + wait
     time.sleep(min(10, wait / 3))
@@ -75,7 +78,7 @@ def _healthy(prof):
             return False, "miner stopped right after the update"
         if not api_ok:
             try:
-                _LOCAL.open(prof["miner"]["api"], timeout=3).read()
+                _LOCAL.open(m["api"], timeout=3).read()
                 api_ok = True
             except Exception:
                 pass
@@ -85,37 +88,36 @@ def _healthy(prof):
 
 def install(version=None):
     prof = k.profile()
-    m = prof["miner"]
+    kind, m = k.miner_profile(prof)
     if version:
         rel = __import__("json").loads(k.fetch(f"{k.API}/repos/{m['repo']}/releases/tags/v{version}").decode())
     else:
         rel, _ = check(prof, quiet=True)
     ver = k.version_of(rel["tag_name"])
-    if ver == installed() and not version:
+    same_kind = k.state().get("miner_kind", kind) == kind
+    if ver == installed() and same_kind and not version:
         k.log(f"miner {ver} is already installed")
         return 0
     gp = k.gpus()
     if gp and min(d for _, _, d in gp) < int(m.get("min_driver", 0)):
         k.log(f"warning: NVIDIA driver {min(d for _, _, d in gp)} is older than {m['min_driver']} (needed for RTX 50)")
     line = k.miner_line(prof, k.rig())
-    fill = {"line": line, "version": ver}
+    fill = {"line": line, "version": ver, "tag": rel["tag_name"]}
     asset = m["asset"].format(**fill)
-    k.log(f"installing miner {ver} ({line} line)")
+    k.log(f"installing {m.get('name', kind)} {ver}" + (f" ({line} line)" if "legacy_below_compute" in m else ""))
     os.makedirs(os.path.join(k.MINER_DIR, "versions"), exist_ok=True)
     work = tempfile.mkdtemp(prefix="keryx-dl-", dir=k.MINER_DIR)
     try:
-        tar = k.download_verified(rel, asset, m["checksums_asset"].format(**fill), work)
+        tar = k.download_verified(rel, asset, (m.get("checksums_asset") or "").format(**fill), work)
         unpack = os.path.join(work, "x")
         os.makedirs(unpack)
         k.safe_extract(tar, unpack)
-        folder = os.path.join(unpack, m["folder"].format(**fill))
-        if not os.path.isfile(os.path.join(folder, m["start"])):
-            raise RuntimeError(f"archive has no {m['folder'].format(**fill)}/{m['start']}")
-        dest = os.path.join(k.MINER_DIR, "versions", ver)
+        folder = _find_start(unpack, m["start"], m.get("folder", "").format(**fill))
+        dest = os.path.join(k.MINER_DIR, "versions", f"{kind}-{ver}")
         if os.path.exists(dest):
             shutil.rmtree(dest)
         shutil.move(folder, dest)
-        for f in (m["start"], "keryx-miner-supr"):
+        for f in (m["start"], "keryx-miner-supr", "keryx-miner"):
             p = os.path.join(dest, f)
             if os.path.exists(p):
                 os.chmod(p, 0o755)
@@ -129,8 +131,9 @@ def install(version=None):
     st = k.state()
     prev_ver, prev_path = st.get("miner_version"), st.get("miner_path")
     _switch(dest)
-    k.save_json(k.STATE_FILE, {**st, "miner_version": ver, "miner_path": dest, "miner_line": line,
-                               "previous_version": prev_ver, "previous_path": prev_path})
+    k.save_json(k.STATE_FILE, {**st, "miner_kind": kind, "miner_version": ver, "miner_path": dest, "miner_line": line,
+                               "previous_version": prev_ver, "previous_path": prev_path,
+                               "previous_kind": st.get("miner_kind", "suprnova" if prev_ver else None)})
     if not k.rig().get("wallet"):
         k.log("installed; miner not started yet because no wallet is set (run keryx-setup)")
         return 0
@@ -150,6 +153,15 @@ def install(version=None):
     return 2
 
 
+def _find_start(unpack, start, folder=""):
+    """The folder that holds the miner's start file: the named folder, the top level, or one folder down."""
+    for cand in ([os.path.join(unpack, folder)] if folder else []) + [unpack] + sorted(
+            os.path.join(unpack, d) for d in os.listdir(unpack) if os.path.isdir(os.path.join(unpack, d))):
+        if os.path.isfile(os.path.join(cand, start)):
+            return cand
+    raise RuntimeError(f"archive has no {start}")
+
+
 def _tell_sentinel(ver):
     """Sentinel compares this with the newest release for its update notice."""
     path = os.path.join(k.VAR, "sentinel", "sentinel_state.json")
@@ -158,7 +170,7 @@ def _tell_sentinel(ver):
         st["miner_version"] = ver
         k.save_json(path, st)
         if not k.ROOT:
-            subprocess.run(["chown", "keryx:keryx", path], check=False)
+            subprocess.run(["chown", f"{k.SENTINEL_USER}:keryx", path], check=False)
 
 
 def rollback(reason="manual"):
@@ -168,7 +180,9 @@ def rollback(reason="manual"):
         k.log("no previous miner version to go back to")
         return 1
     _switch(prev_path)
-    k.save_json(k.STATE_FILE, {**st, "miner_version": prev_ver, "miner_path": prev_path,
+    k.save_json(k.STATE_FILE, {**st, "miner_kind": st.get("previous_kind") or st.get("miner_kind"),
+                               "previous_kind": st.get("miner_kind"),
+                               "miner_version": prev_ver, "miner_path": prev_path,
                                "previous_version": st.get("miner_version"), "previous_path": st.get("miner_path"),
                                "skipped_version": st.get("miner_version")})
     k.save_json(k.UPDATE_FILE, {**k.load_json(k.UPDATE_FILE), "installed": prev_ver,
@@ -189,6 +203,9 @@ def _cleanup(current, previous):
 
 
 def auto():
+    if not k.ROOT and (subprocess.run(["id", k.SENTINEL_USER], capture_output=True).returncode != 0
+                       or not os.path.isfile(k.SIGNING_KEY)):
+        migrate()
     prof = k.profile()
     try:
         rel, info = check(prof)
@@ -207,8 +224,16 @@ def auto():
     return rc
 
 
+def _as_dash(cmd):
+    """Run a command as the Sentinel user, never as root: Sentinel's packages are code from the internet."""
+    if k.ROOT or os.geteuid() != 0:
+        return cmd
+    return ["runuser", "-u", k.SENTINEL_USER, "--", *cmd]
+
+
 def sentinel():
-    """Node Sentinel from its latest release (source), in a private Python environment."""
+    """Node Sentinel from its latest release (source), in a private Python environment owned by the Sentinel user.
+    Nothing of Sentinel ever runs as root: pip and Sentinel itself run as that user."""
     prof = k.profile()
     repo = prof.get("sentinel", {}).get("repo", "neuralmarscore/keryx-node-sentinel")
     rel = k.latest_release(repo)
@@ -220,6 +245,7 @@ def sentinel():
         return 0
     k.log(f"installing Node Sentinel {ver}")
     os.makedirs(k.SENTINEL_DIR, exist_ok=True)
+    _own_dash(k.SENTINEL_DIR)
     work = tempfile.mkdtemp(prefix="sentinel-", dir=k.SENTINEL_DIR)
     try:
         tar = os.path.join(work, "src.tar.gz")
@@ -231,11 +257,12 @@ def sentinel():
         top = os.path.join(x, os.listdir(x)[0])
         if not os.path.isfile(os.path.join(top, "app.py")):
             raise RuntimeError("Sentinel archive has no app.py")
+        _own_dash(work)
         venv = os.path.join(k.SENTINEL_DIR, "venv")
         if not os.path.exists(os.path.join(venv, "bin", "python")):
-            subprocess.run([sys.executable, "-m", "venv", venv], check=True)
-        subprocess.run([os.path.join(venv, "bin", "pip"), "install", "-q", "--disable-pip-version-check", "--upgrade", "-r",
-                        os.path.join(top, "requirements.txt")], check=True)
+            subprocess.run(_as_dash(["/usr/bin/python3" if not k.ROOT else sys.executable, "-m", "venv", venv]), check=True)
+        subprocess.run(_as_dash([os.path.join(venv, "bin", "pip"), "install", "-q", "--disable-pip-version-check", "--upgrade",
+                                 "-r", os.path.join(top, "requirements.txt")]), check=True)
         old = app + ".old"
         shutil.rmtree(old, ignore_errors=True)
         if os.path.exists(app):
@@ -253,11 +280,19 @@ def sentinel():
     return 0
 
 
+def _own_dash(path):
+    if not k.ROOT and os.geteuid() == 0:
+        subprocess.run(["chown", "-R", f"{k.SENTINEL_USER}:{k.SENTINEL_USER}", path], check=False)
+
+
 def os_tools():
-    """The OS tools (this repository) from its latest release. Only bin/, systemd/ and the miner profile are touched;
-    the rig's settings, the miner and Sentinel stay as they are."""
+    """The OS tools (this repository) from its latest release, but only if the release carries a valid signature
+    made with the release signing key (/etc/keryx/release-signing.pub). That key never comes from an update.
+    A hacked GitHub account alone can therefore not push code to the rigs: it would also need the private key,
+    which is kept offline by the maintainer."""
+    prof = k.profile()
     try:
-        rel = k.latest_release(k.profile().get("os", {}).get("repo", k.OS_REPO))
+        rel = k.latest_release(prof.get("os", {}).get("repo", k.OS_REPO))
     except Exception as e:
         k.log(f"OS update check failed: {e}")
         return 1
@@ -266,39 +301,52 @@ def os_tools():
     if st.get("os_version") and k.vtuple(ver) <= k.vtuple(st["os_version"]):
         k.log(f"OS tools {st['os_version']} are up to date")
         return 0
-    k.log(f"updating the OS tools to {ver}")
+    name = f"keryx-mining-os-tools-{ver}.tar.gz"
+    assets = {a.get("name"): a for a in rel.get("assets", [])}
+    if name not in assets or name + ".sig" not in assets:
+        k.log(f"OS release {ver} has no signed tools package ({name} + .sig), not installing it")
+        return 1
+    k.log(f"checking the signed OS tools {ver}")
     work = tempfile.mkdtemp(prefix="keryx-os-", dir=k.OPT)
     try:
-        tar = os.path.join(work, "src.tar.gz")
-        with open(tar, "wb") as f:
-            f.write(k.fetch(rel["tarball_url"], timeout=120))
+        tar, sig = os.path.join(work, name), os.path.join(work, name + ".sig")
+        for path, a in ((tar, assets[name]), (sig, assets[name + ".sig"])):
+            with open(path, "wb") as f:
+                f.write(k.fetch(a["browser_download_url"], timeout=120))
+        if not k.verify_signature(tar, sig):
+            raise RuntimeError("signature is NOT valid, the package was not made by the Keryx Mining OS maintainer")
+        k.log("signature OK")
         x = os.path.join(work, "x")
         os.makedirs(x)
         k.safe_extract(tar, x)
         top = os.path.join(x, os.listdir(x)[0])
+        inner = open(os.path.join(top, "VERSION")).read().strip() if os.path.isfile(os.path.join(top, "VERSION")) else ""
+        if inner != ver:                         # a signed old package must not pass as a new one
+            raise RuntimeError(f"package says version {inner or '?'}, release says {ver}")
         if not os.path.isfile(os.path.join(top, "bin", "keryxos.py")):
-            raise RuntimeError("OS release has no bin/keryxos.py")
+            raise RuntimeError("OS package has no bin/keryxos.py")
         _refresh_os_tools(top)
     except Exception as e:
-        k.log(f"OS update failed, keeping the old tools: {e}")
+        k.log(f"OS update refused, keeping the old tools: {e}")
+        k.save_json(k.UPDATE_FILE, {**k.load_json(k.UPDATE_FILE), "last_error": f"OS {ver}: {e}"})
         return 1
     finally:
         shutil.rmtree(work, ignore_errors=True)
     k.save_json(k.STATE_FILE, {**k.state(), "os_version": ver})
+    if not k.ROOT:
+        subprocess.run([os.path.join(k.OPT, "bin", "keryx-update"), "migrate"], check=False)
     k.log(f"OS tools {ver} installed")
     return 0
 
 
 def _refresh_os_tools(src):
-    """Copy bin/ and systemd/ of an OS release over the installed tools."""
-    if not os.path.isdir(os.path.join(src, "bin")):
-        return
+    """Copy bin/ (tools, miner profile) and systemd/ of a verified OS package over the installed tools."""
     changed_units = False
     for name in os.listdir(os.path.join(src, "bin")):
         s, d = os.path.join(src, "bin", name), os.path.join(k.OPT, "bin", name)
         if os.path.isfile(s) and not name.endswith(".pyc"):
             shutil.copy2(s, d + ".new")
-            os.chmod(d + ".new", 0o644 if name.endswith((".py", ".html", ".css")) else 0o755)
+            os.chmod(d + ".new", 0o644 if name.endswith((".py", ".json", ".html", ".css")) else 0o755)
             os.replace(d + ".new", d)
     unit_dir = k.ROOT + "/etc/systemd/system"
     for name in os.listdir(os.path.join(src, "systemd")) if os.path.isdir(os.path.join(src, "systemd")) else []:
@@ -310,16 +358,45 @@ def _refresh_os_tools(src):
                 with open(d, "w") as f:
                     f.write(new)
                 changed_units = True
-    if not os.path.exists(k.LOCAL_PROFILE) and os.path.exists(os.path.join(src, "miner-profile.json")):
-        shutil.copy2(os.path.join(src, "miner-profile.json"), k.LOCAL_PROFILE)
     if changed_units:
         k.systemctl("daemon-reload")
     k.log("OS tools refreshed")
 
 
+def migrate():
+    """Brings an existing rig up to the current layout (run after every OS update, and by install.sh / the image).
+    Safe to run any number of times."""
+    def sh(*cmd):
+        return subprocess.run(list(cmd), capture_output=True, text=True).returncode == 0
+    if not sh("id", k.SENTINEL_USER):
+        sh("useradd", "--system", "--home-dir", k.VAR + "/sentinel", "--shell", "/usr/sbin/nologin", "-G", "keryx", k.SENTINEL_USER)
+    sh("usermod", "-aG", "video", k.SENTINEL_USER)
+    os.makedirs(k.VAR + "/sentinel", exist_ok=True)
+    sh("chown", "-R", f"{k.SENTINEL_USER}:keryx", k.VAR + "/sentinel")
+    if os.path.isdir(k.SENTINEL_DIR):
+        sh("chown", "-R", f"{k.SENTINEL_USER}:{k.SENTINEL_USER}", k.SENTINEL_DIR)
+    if not os.path.isfile(k.SIGNING_KEY) and os.path.isfile(k.SHIPPED_KEY):
+        # one time only, for rigs that came from a version without signed updates (0.1.0) or the stage 1 package:
+        # from now on the key in /etc/keryx is fixed and never replaced by an update
+        os.makedirs(k.ETC, exist_ok=True)
+        shutil.copy2(k.SHIPPED_KEY, k.SIGNING_KEY)
+        os.chmod(k.SIGNING_KEY, 0o644)
+        k.log("release signing key installed")
+    os.makedirs(k.ESCROW_DIR, exist_ok=True)
+    sh("chown", "keryx:keryx", k.ESCROW_DIR)
+    os.chmod(k.ESCROW_DIR, 0o700)                # the official miner's escrow key: only the miner user can read it
+    os.makedirs(k.LOGS, exist_ok=True)
+    os.chmod(k.LOGS, 0o755)
+    sh("systemctl", "daemon-reload")
+    if sh("systemctl", "is-active", "--quiet", "keryx-sentinel"):
+        sh("systemctl", "restart", "keryx-sentinel")
+    k.log("rig layout up to date")
+    return 0
+
+
 def status():
     st, up = k.state(), k.load_json(k.UPDATE_FILE)
-    print(f"Miner:     {st.get('miner_version') or '-'} ({st.get('miner_line') or '?'} line)")
+    print(f"Miner:     {st.get('miner_kind') or '-'} {st.get('miner_version') or '-'}")
     print(f"Previous:  {st.get('previous_version') or '-'}")
     print(f"Latest:    {up.get('latest') or '-'}" + ("  (update available)" if up.get("available") and st.get("miner_version") else ""))
     print(f"Sentinel:  {st.get('sentinel_version') or '-'}")
@@ -332,7 +409,7 @@ def status():
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "status"
-    if cmd in ("install", "rollback", "auto", "sentinel", "os") and os.geteuid() != 0 and not k.ROOT:
+    if cmd in ("install", "rollback", "auto", "sentinel", "os", "migrate") and os.geteuid() != 0 and not k.ROOT:
         print("please run with sudo")
         return 1
     if cmd == "check":
@@ -348,6 +425,8 @@ def main(argv):
         return sentinel()
     if cmd == "os":
         return os_tools()
+    if cmd == "migrate":
+        return migrate()
     if cmd == "status":
         return status()
     if cmd == "rock":                                # shh. for the one who had the idea.

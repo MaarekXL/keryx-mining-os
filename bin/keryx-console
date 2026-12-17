@@ -35,13 +35,16 @@ def active(unit):
 
 def hashrate():
     try:
-        d = json.loads(_LOCAL.open("http://127.0.0.1:4067/stats", timeout=2).read().decode())
+        api = k.miner_profile()[1].get("api") or "http://127.0.0.1:4067/stats"
+        d = json.loads(_LOCAL.open(api, timeout=2).read().decode())
     except Exception:
         return None
+    if isinstance(d.get("total_hashrate_hs"), (int, float)):            # official miner
+        return f"{d['total_hashrate_hs'] / 1e6:.2f} MH/s"
     for key in ("hashrate", "total_hashrate", "hs"):
         if isinstance(d.get(key), (int, float)):
             return d[key]
-    return d
+    return None
 
 
 def ok(flag):
@@ -69,7 +72,7 @@ def screen():
     else:
         miner = active("keryx-miner")
         hr = hashrate() if miner else None
-        out.append(f"  {ok(miner)} Miner     {st.get('miner_version', '-')}  " + (f"{hr}" if hr is not None else ("starting / loading AI model" if miner else "stopped")))
+        out.append(f"  {ok(miner)} Miner     {st.get('miner_kind', '')} {st.get('miner_version', '-')}  " + (f"{hr}" if hr is not None else ("starting / loading AI model" if miner else "stopped")))
         out.append(f"  {ok(active('keryx-sentinel'))} Sentinel  {G}{B}http://{ip}:8501{R}")
         up = k.load_json(k.UPDATE_FILE)
         if up.get("last_error"):

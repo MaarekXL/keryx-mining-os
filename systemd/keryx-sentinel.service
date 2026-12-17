@@ -5,9 +5,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=keryx
-Group=keryx
-SupplementaryGroups=video
+# its own user: Sentinel (code from the internet) can read the miner log, but not the miner's escrow key
+User=keryx-dash
+Group=keryx-dash
+SupplementaryGroups=video keryx
+# first start after an update from 0.1.0: create the Sentinel user if it is not there yet
+ExecStartPre=+/bin/sh -c "id keryx-dash >/dev/null 2>&1 || /opt/keryx/bin/keryx-update migrate"
 WorkingDirectory=/opt/keryx/sentinel/app
 Environment=KERYX_HOME=/var/lib/keryx/sentinel
 Environment=KERYX_MINER_LOG=/var/lib/keryx/logs/keryx-miner.log

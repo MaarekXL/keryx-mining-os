@@ -7,21 +7,21 @@ A small, headless operating system for Keryx mining rigs with NVIDIA cards. Flas
 
 ## Why this OS
 
-- **Made for Keryx:** the official [keryx-miner-supr](https://github.com/ocminer/keryx-miner-supr), Node Sentinel and the right NVIDIA driver, nothing else.
+- **Made for Keryx:** the official [Keryx Labs miner](https://github.com/Keryx-Labs/keryx-miner) (or, if you prefer, the [Suprnova fork](https://github.com/ocminer/keryx-miner-supr)), Node Sentinel and the right NVIDIA driver, nothing else.
 - **No keyboard needed:** the rig's screen shows its address and a QR code. Everything else happens in the browser on your phone.
 - **Updates itself, like Sentinel:** miner, Sentinel and the OS tools update on their own, and a miner that does not start is rolled back automatically.
-- **Safe by design:** only your public wallet address is ever asked for, never a seed phrase. Downloads only come from GitHub and the miner is checksum-verified. SSH is off until you turn it on.
+- **Safe by design:** only your public wallet address is ever asked for, never a seed phrase. The miner is checksum-verified, OS updates must carry the maintainer's signature, and Sentinel never runs as root. SSH is off until you turn it on. Details: [Security](#security).
 
 ## Features
 
 - **Bootable USB image:** Ubuntu 24.04 base, about 600 MB to download, fits on any 8 GB stick. UEFI (also with Secure Boot) and legacy BIOS.
 - **First start:** uses the full size of the stick, gives the rig its own name and keys, and installs Ubuntu's recommended NVIDIA driver. The rig restarts once by itself (5–15 minutes).
 - **Setup in the browser:** a wizard in the Sentinel look, protected by a 6-digit setup code from the rig screen. Steps: wallet → node (pool, solo with a node in your network, or solo on this rig) → GPUs & storage → install with a live log.
-- **Miner from its official release:** `modern` build for RTX 20 and newer, `legacy` build for older cards, SHA-256 verified before it runs. The miner is not bundled or modified.
+- **Miner from its official release:** the official Keryx Labs `keryx-miner` by default, the Suprnova fork `keryx-miner-supr` as an option in the setup. Downloaded from the miner's own GitHub release and SHA-256 verified before it runs; not bundled or modified. The official miner's escrow key lives in its own folder that only the miner can read.
 - **AI models on a second disk (optional):** the wizard can format a spare disk for the AI models. It asks first, and never touches the system stick or a disk in use.
 - **Node Sentinel preinstalled** on port 8501, with your wallet and node filled in.
 - **Automatic updates with rollback:** every 6 hours. If a new miner does not start, the rig goes back to the previous one and skips that version.
-- **Miner profile:** start arguments, download names and the miner API live in [`miner-profile.json`](miner-profile.json). When the miner changes, only that file changes online, and every rig picks it up on the next check.
+- **Miner profile:** where each miner comes from and how it is started lives in [`bin/miner-profile.json`](bin/miner-profile.json). It is part of the signed OS tools, so it can only change with a signed OS update, never on its own.
 
 | Setup on your phone | Sentinel on the rig |
 |---|---|
@@ -59,6 +59,7 @@ It checks the NVIDIA driver, asks for wallet, rig name, mode, AI tier and auto-u
 | Update the miner now | `sudo keryx-update install` |
 | Go back to the previous miner | `sudo keryx-update rollback` |
 | Update Sentinel / the OS tools | `sudo keryx-update sentinel` · `sudo keryx-update os` |
+| Switch miner (official / Suprnova) | `sudo keryx-setup && sudo keryx-update install` |
 | Change settings | `sudo keryx-setup && sudo systemctl restart keryx-miner` |
 | Miner log | `tail -f /var/lib/keryx/logs/keryx-miner.log` |
 | Services | `systemctl status keryx-miner keryx-sentinel` |
@@ -72,6 +73,8 @@ It checks the NVIDIA driver, asks for wallet, rig name, mode, AI tier and auto-u
 | `/opt/keryx/miner/versions/<ver>` | installed miner versions; `current` points to the active one |
 | `/opt/keryx/sentinel` | Node Sentinel |
 | `/var/lib/keryx/models` | AI models (they survive miner updates) |
+| `/var/lib/keryx/miner-state` | the official miner's escrow key and state (only the miner user can read it) |
+| `/etc/keryx/release-signing.pub` | the key OS updates must be signed with (never replaced by an update) |
 | `/var/lib/keryx/logs` | logs, rotated daily |
 
 ## Known limitations (beta)
@@ -79,6 +82,8 @@ It checks the NVIDIA driver, asks for wallet, rig name, mode, AI tier and auto-u
 - Tested in a virtual PC (UEFI): boot, growing the stick, rig identity, rig screen, setup page and Sentinel work. **Not yet tested on real rigs:** the NVIDIA driver install at first start, formatting a second disk, legacy BIOS boot.
 - Solo mode needs a `keryxd` node in your network or on the rig. The OS does not install the node yet, because there is no official Linux build.
 - NVIDIA only (the Keryx miner is CUDA). AMD cards are not supported.
+- The official miner (0.6.3 and newer) needs NVIDIA driver 595 or newer. If Ubuntu's recommended driver is older, `keryx-update` logs a warning; not tested on real rigs yet.
+- Not tested yet with the real official miner on a GPU: the exact folder layout inside its zip and the stats API. The OS finds the `keryx-miner` binary in the zip by itself.
 - Firewall: never forward ports 80 or 8501 in your router.
 
 ## Project layout (for contributors)
@@ -91,6 +96,9 @@ It checks the NVIDIA driver, asks for wallet, rig name, mode, AI tier and auto-u
 - `bin/keryx-firstboot` – first start: grow the stick, identity, NVIDIA driver
 - `bin/keryx-data-disk` – formats a spare disk for the AI models
 - `bin/keryx-miner-run` – starts the miner with the arguments from the profile
+- `bin/miner-profile.json` – where each miner comes from and how it is started
+- `bin/release-signing.pub` – public key of the release signing key
+- `tools/sign-release.py` – signs a release on the maintainer's own computer
 - `systemd/` – the services and the update timer
 - `image/build-image.sh` – builds the USB image
 
@@ -100,12 +108,33 @@ It checks the NVIDIA driver, asks for wallet, rig name, mode, AI tier and auto-u
 
 ## Releasing an update (maintainers)
 
-Rigs with auto-update on check this repository's releases every 6 hours.
+Rigs with auto-update on check this repository's releases every 6 hours, but they only install a release that carries a **signed tools package**. The private signing key stays on the maintainer's computer, never on GitHub.
 
-1. Push the changes to `main`.
-2. On GitHub create a **Release** with a higher tag (e.g. `v0.2.0`). Rigs update their OS tools within 6 hours, and GitHub builds a new USB image for new users.
+Once: `pip install cryptography`, then `python tools/sign-release.py keygen` (only Python is needed, git is optional). Keep the `.key` file and its password safe (and backed up), and put the printed `release-signing.pub` into `bin/` of this repository.
 
-A change to `miner-profile.json` on `main` reaches all rigs without a release.
+For every release:
+
+1. Raise `VERSION` (e.g. `0.2.1`), push to `main`.
+2. On GitHub create a **Release** with the tag `v0.2.1`. GitHub builds the USB image and attaches it.
+3. On your computer: `python tools/sign-release.py sign v0.2.1` (uses your git checkout if there is one, otherwise downloads the tag from GitHub).
+4. Upload the two files from `dist/` (`keryx-mining-os-tools-0.2.1.tar.gz` and `.sig`) to that release.
+
+Until step 4 is done, rigs simply wait. A package that is not signed with the right key, is changed, or is older than what a rig has, is refused.
+
+## Security
+
+What a rig trusts, and why:
+
+| What | Where from | How it is checked | Runs as |
+|---|---|---|---|
+| OS tools, services, miner profile | this repository's releases | Ed25519 signature with the maintainer's offline key (`/etc/keryx/release-signing.pub`), version must be newer | root |
+| Miner | the miner's own GitHub release (Keryx Labs or Suprnova) | SHA-256 published with that release | user `keryx` |
+| Node Sentinel | Sentinel's GitHub release | none beyond HTTPS from GitHub | user `keryx-dash` (cannot read the escrow key, never root) |
+
+- The miner profile is never fetched on its own. Which miner, from which repository, with which arguments, only changes with a signed OS update.
+- The setup page (port 80) runs as root and therefore never loads Sentinel code.
+- Rigs that started on 0.1.0 had no signing key yet: they take the key from the first update (0.2.0) once, and from then on only accept signed updates.
+- Found a problem? Please report it privately to `raran88` on Discord rather than in a public issue.
 
 ## Credits
 

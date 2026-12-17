@@ -133,8 +133,9 @@ chroot "$MNT" useradd --system --home-dir /var/lib/keryx --shell /usr/sbin/nolog
 chroot "$MNT" /bin/bash -c 'for g in video render; do getent group $g >/dev/null || groupadd -r $g; usermod -aG $g keryx; done'
 install -d "$MNT/opt/keryx/bin" "$MNT/opt/keryx/miner" "$MNT/opt/keryx/sentinel" "$MNT/etc/keryx"
 install -d -o 0 "$MNT/var/lib/keryx/models" "$MNT/var/lib/keryx/logs" "$MNT/var/lib/keryx/sentinel"
-cp "$REPO"/bin/keryx* "$MNT/opt/keryx/bin/"; chmod 755 "$MNT"/opt/keryx/bin/keryx-*; chmod 644 "$MNT/opt/keryx/bin/keryxos.py"
-cp "$REPO/miner-profile.json" "$MNT/opt/keryx/"
+find "$REPO/bin" -maxdepth 1 -type f -exec cp {} "$MNT/opt/keryx/bin/" \;; chmod 755 "$MNT"/opt/keryx/bin/keryx-*; chmod 644 "$MNT"/opt/keryx/bin/*.py "$MNT"/opt/keryx/bin/*.json; chmod 644 "$MNT"/opt/keryx/bin/*.pub 2>/dev/null || true
+# the key OS updates must be signed with; it is never replaced by an update
+[ -f "$REPO/bin/release-signing.pub" ] || echo "   ! bin/release-signing.pub missing: this image will not install OS updates"
 cp "$REPO/systemd/"*.service "$REPO/systemd/"*.timer "$MNT/etc/systemd/system/"
 cp "$REPO/systemd/keryx-logrotate" "$MNT/etc/logrotate.d/keryx"
 ln -sf /opt/keryx/bin/keryx-update "$MNT/usr/local/bin/keryx-update"
@@ -165,6 +166,7 @@ printf '{"sentinel_version": "%s", "os_image": "%s", "os_version": "%s"}\n' "$SV
 echo "$VER" > "$MNT/etc/keryx/os-version"
 touch "$MNT/var/lib/keryx/logs/keryx-miner.log"
 chroot "$MNT" chown -R keryx:keryx /var/lib/keryx
+chroot "$MNT" /opt/keryx/bin/keryx-update migrate >/dev/null 2>&1 || echo "   ! migrate step failed"
 chroot "$MNT" systemctl mask getty@tty1.service autovt@tty1.service >/dev/null 2>&1
 chroot "$MNT" /bin/bash -c 'systemctl enable keryx-firstboot keryx-console keryx-web keryx-sentinel keryx-miner keryx-update.timer systemd-networkd systemd-resolved >/dev/null 2>&1'
 ln -sf ../run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"

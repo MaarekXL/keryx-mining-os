@@ -5,7 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/bin/sh -c 'P=/opt/keryx/sentinel/venv/bin/python; [ -x "$P" ] || P=/usr/bin/python3; exec "$P" /opt/keryx/bin/keryx-web'
+# runs as root (port 80, disk setup), so only with the system Python and the signed OS tools, never Sentinel's venv
+ExecStart=/usr/bin/python3 /opt/keryx/bin/keryx-web
 Restart=always
 RestartSec=5
 
