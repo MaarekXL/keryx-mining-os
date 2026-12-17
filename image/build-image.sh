@@ -3,13 +3,16 @@
 # and Node Sentinel preinstalled. Not inside the image: the NVIDIA driver and the miner. Both are downloaded
 # on the rig itself at first start (driver from Ubuntu's archive, miner from its official release).
 #
-#   sudo bash mining-os/image/build-image.sh <version> [out-dir]      (run from the repository root, on Ubuntu)
+#   sudo bash image/build-image.sh <version> [out-dir]      (run from the repository root, on Ubuntu)
+#
+# Node Sentinel is taken from its latest GitHub release (KERYX_SENTINEL_TAG=v0.26.2 picks one, KERYX_SENTINEL_DIR=<checkout> uses a local copy).
 #
 # Result: keryx-mining-os-<version>.img.xz and .img.xz.sha256 . Flash with balenaEtcher or Rufus.
 set -euo pipefail
 VER="${1:?usage: build-image.sh <version> [out-dir]}"
 OUT="${2:-$PWD/dist}"
-REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+SENTINEL_REPO=neuralmarscore/keryx-node-sentinel
 SUITE=noble
 MIRROR="${KERYX_MIRROR:-http://archive.ubuntu.com/ubuntu}"
 SIZE="${KERYX_IMAGE_SIZE:-6G}"           # fits on any 8 GB stick; the first start grows it to the full stick
@@ -69,6 +72,19 @@ LABEL=KERYX-EFI  /boot/efi vfat umask=0077,nofail          0 2
 EOF
 
 echo "==> packages"
+# Firmware: only what a mining rig needs (network cards, Wi-Fi, iGPU/AMD display, CPU microcode). The full
+# linux-firmware package would push the image past GitHub's 2 GB limit. This dpkg filter also holds for later updates.
+cat > "$MNT/etc/dpkg/dpkg.cfg.d/keryx-firmware" <<'FW'
+path-exclude=/lib/firmware/*
+path-exclude=/usr/lib/firmware/*
+FW
+for d in amdgpu i915 xe radeon rtl_nic rtlwifi rtw88 rtw89 iwlwifi intel mediatek bnx2 bnx2x tigon e100 \
+         amd-ucode intel-ucode amd regulatory.db; do
+  printf 'path-include=/lib/firmware/%s*\npath-include=/usr/lib/firmware/%s*\n' "$d" "$d" >> "$MNT/etc/dpkg/dpkg.cfg.d/keryx-firmware"
+done
+# nouveau would take over the screen before the NVIDIA driver is installed (and fail on new cards without firmware)
+mkdir -p "$MNT/etc/modprobe.d"
+printf 'blacklist nouveau\noptions nouveau modeset=0\n' > "$MNT/etc/modprobe.d/keryx-no-nouveau.conf"
 chroot "$MNT" /bin/bash -euo pipefail <<'EOF'
 export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 apt-get update -qq
@@ -83,6 +99,11 @@ apt-get install -y -qq --no-install-recommends \
 locale-gen en_US.UTF-8 >/dev/null
 apt-get clean
 EOF
+
+echo "==> console font"
+# Terminus with block characters, so the setup QR code on the rig screen is drawn as solid squares
+sed -i 's/^CODESET=.*/CODESET="CyrKoi"/; s/^FONTFACE=.*/FONTFACE="Terminus"/; s/^FONTSIZE=.*/FONTSIZE="8x16"/' "$MNT/etc/default/console-setup"
+chroot "$MNT" setupcon --save-only >/dev/null 2>&1 || echo "   ! console font not cached"
 
 echo "==> network, login, updates"
 cat > "$MNT/etc/netplan/01-keryx.yaml" <<'EOF'
@@ -112,15 +133,24 @@ chroot "$MNT" useradd --system --home-dir /var/lib/keryx --shell /usr/sbin/nolog
 chroot "$MNT" /bin/bash -c 'for g in video render; do getent group $g >/dev/null || groupadd -r $g; usermod -aG $g keryx; done'
 install -d "$MNT/opt/keryx/bin" "$MNT/opt/keryx/miner" "$MNT/opt/keryx/sentinel" "$MNT/etc/keryx"
 install -d -o 0 "$MNT/var/lib/keryx/models" "$MNT/var/lib/keryx/logs" "$MNT/var/lib/keryx/sentinel"
-cp "$REPO/mining-os/bin/"* "$MNT/opt/keryx/bin/"; chmod 755 "$MNT"/opt/keryx/bin/keryx-*; chmod 644 "$MNT/opt/keryx/bin/keryxos.py"
-cp "$REPO/mining-os/miner-profile.json" "$MNT/opt/keryx/"
-cp "$REPO/mining-os/systemd/"*.service "$REPO/mining-os/systemd/"*.timer "$MNT/etc/systemd/system/"
-cp "$REPO/mining-os/systemd/keryx-logrotate" "$MNT/etc/logrotate.d/keryx"
+cp "$REPO"/bin/keryx* "$MNT/opt/keryx/bin/"; chmod 755 "$MNT"/opt/keryx/bin/keryx-*; chmod 644 "$MNT/opt/keryx/bin/keryxos.py"
+cp "$REPO/miner-profile.json" "$MNT/opt/keryx/"
+cp "$REPO/systemd/"*.service "$REPO/systemd/"*.timer "$MNT/etc/systemd/system/"
+cp "$REPO/systemd/keryx-logrotate" "$MNT/etc/logrotate.d/keryx"
 ln -sf /opt/keryx/bin/keryx-update "$MNT/usr/local/bin/keryx-update"
 ln -sf /opt/keryx/bin/keryx-setup "$MNT/usr/local/bin/keryx-setup"
-# Sentinel from this very checkout (same version as the image), in its own Python environment
+# Node Sentinel: its latest release (or KERYX_SENTINEL_TAG / a local KERYX_SENTINEL_DIR), in its own Python environment
 mkdir -p "$MNT/opt/keryx/sentinel/app"
-tar -C "$REPO" --exclude=.git --exclude=dist --exclude='*.db' --exclude=sentinel_state.json --exclude=__pycache__ -cf - . \
+if [ -n "${KERYX_SENTINEL_DIR:-}" ]; then
+  SDIR="$KERYX_SENTINEL_DIR"
+else
+  STAG="${KERYX_SENTINEL_TAG:-$(curl -fsSL "https://api.github.com/repos/$SENTINEL_REPO/releases/latest" | python3 -c 'import json,sys;print(json.load(sys.stdin)["tag_name"])')}"
+  echo "   Node Sentinel $STAG"
+  SDIR="$WORK/sentinel"; mkdir -p "$SDIR"
+  curl -fsSL "https://codeload.github.com/$SENTINEL_REPO/tar.gz/refs/tags/$STAG" | tar -C "$SDIR" --strip-components=1 -xzf -
+fi
+[ -f "$SDIR/app.py" ] || { echo "Node Sentinel not found in $SDIR"; exit 1; }
+tar -C "$SDIR" --exclude=.git --exclude=dist --exclude='*.db' --exclude=sentinel_state.json --exclude=__pycache__ -cf - . \
   | tar -C "$MNT/opt/keryx/sentinel/app" -xf -
 # behind a TLS-inspecting proxy the build host's CA bundle has to be visible inside the chroot too
 for v in PIP_CERT REQUESTS_CA_BUNDLE SSL_CERT_FILE NODE_EXTRA_CA_CERTS; do
@@ -130,11 +160,12 @@ chroot "$MNT" /bin/bash -euo pipefail <<'EOF'
 python3 -m venv /opt/keryx/sentinel/venv
 /opt/keryx/sentinel/venv/bin/pip install -q --disable-pip-version-check -r /opt/keryx/sentinel/app/requirements.txt
 EOF
-SV=$(grep -oP '^APP_VERSION = "\K[^"]+' "$REPO/sentinel/core.py" || echo "$VER")
-printf '{"sentinel_version": "%s", "os_image": "%s"}\n' "$SV" "$VER" > "$MNT/var/lib/keryx/os-state.json"
+SV=$(grep -oP '^APP_VERSION = "\K[^"]+' "$SDIR/sentinel/core.py" || echo "$VER")
+printf '{"sentinel_version": "%s", "os_image": "%s", "os_version": "%s"}\n' "$SV" "$VER" "$VER" > "$MNT/var/lib/keryx/os-state.json"
 echo "$VER" > "$MNT/etc/keryx/os-version"
 touch "$MNT/var/lib/keryx/logs/keryx-miner.log"
 chroot "$MNT" chown -R keryx:keryx /var/lib/keryx
+chroot "$MNT" systemctl mask getty@tty1.service autovt@tty1.service >/dev/null 2>&1
 chroot "$MNT" /bin/bash -c 'systemctl enable keryx-firstboot keryx-console keryx-web keryx-sentinel keryx-miner keryx-update.timer systemd-networkd systemd-resolved >/dev/null 2>&1'
 ln -sf ../run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
 
@@ -178,9 +209,13 @@ echo "==> clean up and pack"
 rm -rf "$MNT/var/lib/apt/lists/"* "$MNT/var/cache/apt/"*.bin "$MNT/tmp/"* "$MNT/root/.cache"
 : > "$MNT/etc/machine-id"
 rm -f "$MNT"/etc/ssh/ssh_host_*
+# zero the free blocks (deleted .debs etc.), so they pack to nothing
+for m in dev/pts dev proc sys run; do mountpoint -q "$MNT/$m" && umount -l "$MNT/$m"; done
+umount "$MNT"
+zerofree "$ROOTDEV" 2>/dev/null || echo "   (zerofree not installed: image will be bigger)"
 cleanup; LOOP=""; LEFI=""; LROOT=""
 trap - EXIT
-xz -T0 -6 -c "$IMG" > "$OUT/keryx-mining-os-$VER.img.xz"
+xz -T0 -9 -c "$IMG" > "$OUT/keryx-mining-os-$VER.img.xz"
 ( cd "$OUT" && sha256sum "keryx-mining-os-$VER.img.xz" > "keryx-mining-os-$VER.img.xz.sha256" )
 rm -rf "$WORK"
 ls -la "$OUT"

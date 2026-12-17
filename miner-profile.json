@@ -9,8 +9,19 @@
     "start": "run.sh",
     "legacy_below_compute": 7.5,
     "min_driver": 570,
-    "args": ["-a", "{wallet}.{worker}", "-s", "{server}", "--tier", "{tier}",
-             "--model-dir", "{models}", "--api-bind", "127.0.0.1:4067", "--no-tui"],
+    "args": [
+      "-a",
+      "{wallet}.{worker}",
+      "-s",
+      "{server}",
+      "--tier",
+      "{tier}",
+      "--model-dir",
+      "{models}",
+      "--api-bind",
+      "127.0.0.1:4067",
+      "--no-tui"
+    ],
     "pool_default": "stratum+tcp://krx.suprnova.cc:4401",
     "solo_default": "grpc://127.0.0.1:22110",
     "api": "http://127.0.0.1:4067/stats",
@@ -20,5 +31,8 @@
   "sentinel": {
     "repo": "neuralmarscore/keryx-node-sentinel",
     "port": 8501
+  },
+  "os": {
+    "repo": "neuralmarscore/keryx-mining-os"
   }
 }

@@ -6,6 +6,7 @@
   keryx-update auto             check, and install if auto_update is on in /etc/keryx/rig.json (run by the timer)
   keryx-update rollback         go back to the previously installed miner
   keryx-update sentinel         install or update Node Sentinel
+  keryx-update os               update the Keryx OS tools from the latest keryx-mining-os release
   keryx-update status           show what is installed
 """
 import os
@@ -202,6 +203,7 @@ def auto():
             rc = install()
     if k.rig().get("auto_update"):
         sentinel()
+        os_tools()
     return rc
 
 
@@ -246,14 +248,49 @@ def sentinel():
     finally:
         shutil.rmtree(work, ignore_errors=True)
     k.save_json(k.STATE_FILE, {**k.state(), "sentinel_version": ver})
-    _refresh_os_tools(os.path.join(app, "mining-os"))
     k.systemctl("restart", "keryx-sentinel")
     k.log(f"Node Sentinel {ver} installed")
     return 0
 
 
+def os_tools():
+    """The OS tools (this repository) from its latest release. Only bin/, systemd/ and the miner profile are touched;
+    the rig's settings, the miner and Sentinel stay as they are."""
+    try:
+        rel = k.latest_release(k.profile().get("os", {}).get("repo", k.OS_REPO))
+    except Exception as e:
+        k.log(f"OS update check failed: {e}")
+        return 1
+    ver = k.version_of(rel["tag_name"])
+    st = k.state()
+    if st.get("os_version") and k.vtuple(ver) <= k.vtuple(st["os_version"]):
+        k.log(f"OS tools {st['os_version']} are up to date")
+        return 0
+    k.log(f"updating the OS tools to {ver}")
+    work = tempfile.mkdtemp(prefix="keryx-os-", dir=k.OPT)
+    try:
+        tar = os.path.join(work, "src.tar.gz")
+        with open(tar, "wb") as f:
+            f.write(k.fetch(rel["tarball_url"], timeout=120))
+        x = os.path.join(work, "x")
+        os.makedirs(x)
+        k.safe_extract(tar, x)
+        top = os.path.join(x, os.listdir(x)[0])
+        if not os.path.isfile(os.path.join(top, "bin", "keryxos.py")):
+            raise RuntimeError("OS release has no bin/keryxos.py")
+        _refresh_os_tools(top)
+    except Exception as e:
+        k.log(f"OS update failed, keeping the old tools: {e}")
+        return 1
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    k.save_json(k.STATE_FILE, {**k.state(), "os_version": ver})
+    k.log(f"OS tools {ver} installed")
+    return 0
+
+
 def _refresh_os_tools(src):
-    """The OS tools ship inside every Sentinel release (folder mining-os), so they update together with Sentinel."""
+    """Copy bin/ and systemd/ of an OS release over the installed tools."""
     if not os.path.isdir(os.path.join(src, "bin")):
         return
     changed_units = False
@@ -277,7 +314,7 @@ def _refresh_os_tools(src):
         shutil.copy2(os.path.join(src, "miner-profile.json"), k.LOCAL_PROFILE)
     if changed_units:
         k.systemctl("daemon-reload")
-    k.log("OS tools refreshed from the Sentinel release")
+    k.log("OS tools refreshed")
 
 
 def status():
@@ -286,6 +323,7 @@ def status():
     print(f"Previous:  {st.get('previous_version') or '-'}")
     print(f"Latest:    {up.get('latest') or '-'}" + ("  (update available)" if up.get("available") and st.get("miner_version") else ""))
     print(f"Sentinel:  {st.get('sentinel_version') or '-'}")
+    print(f"OS tools:  {st.get('os_version') or '-'}")
     print(f"Auto-update: {'on' if k.rig().get('auto_update') else 'off'}")
     if up.get("last_error"):
         print(f"Last problem: {up['last_error']}")
@@ -294,7 +332,7 @@ def status():
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "status"
-    if cmd in ("install", "rollback", "auto", "sentinel") and os.geteuid() != 0 and not k.ROOT:
+    if cmd in ("install", "rollback", "auto", "sentinel", "os") and os.geteuid() != 0 and not k.ROOT:
         print("please run with sudo")
         return 1
     if cmd == "check":
@@ -308,6 +346,8 @@ def main(argv):
         return auto()
     if cmd == "sentinel":
         return sentinel()
+    if cmd == "os":
+        return os_tools()
     if cmd == "status":
         return status()
     if cmd == "rock":                                # shh. for the one who had the idea.

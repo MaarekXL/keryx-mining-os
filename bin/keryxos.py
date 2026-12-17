@@ -27,7 +27,8 @@ SENTINEL_DIR = OPT + "/sentinel"
 
 PROFILE_URL = os.environ.get(
     "KERYX_PROFILE_URL",
-    "https://raw.githubusercontent.com/neuralmarscore/keryx-node-sentinel/main/mining-os/miner-profile.json")
+    "https://raw.githubusercontent.com/neuralmarscore/keryx-mining-os/main/miner-profile.json")
+OS_REPO = os.environ.get("KERYX_OS_REPO", "neuralmarscore/keryx-mining-os")
 API = os.environ.get("KERYX_GITHUB_API", "https://api.github.com")
 ALLOWED_HOSTS = {"github.com", "api.github.com", "objects.githubusercontent.com",
                  "release-assets.githubusercontent.com", "raw.githubusercontent.com", "codeload.github.com"}
