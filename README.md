@@ -10,7 +10,7 @@ A small, headless operating system for Keryx mining rigs with NVIDIA cards. Flas
 - **Made for Keryx:** the official [Keryx Labs miner](https://github.com/Keryx-Labs/keryx-miner) (or, if you prefer, the [Suprnova fork](https://github.com/ocminer/keryx-miner-supr)), Node Sentinel and the right NVIDIA driver, nothing else.
 - **No keyboard needed:** the rig's screen shows its address and a QR code. Everything else happens in the browser on your phone.
 - **Updates itself, like Sentinel:** miner, Sentinel and the OS tools update on their own, and a miner that does not start is rolled back automatically.
-- **Safe by design:** only your public wallet address is ever asked for, never a seed phrase. The miner is checksum-verified, OS updates must carry the maintainer's signature, and Sentinel never runs as root. SSH is off until you turn it on. Details: [Security](#security).
+- **Safe by design:** only your public wallet address is ever asked for, never a seed phrase. The miner is checksum-verified, OS and Sentinel updates must carry the maintainer's signature, and Sentinel never runs as root. SSH is off until you turn it on. Details: [Security](#security).
 
 ## Features
 
@@ -104,7 +104,7 @@ It checks the NVIDIA driver, asks for wallet, rig name, mode, AI tier and auto-u
 
 ## Building the image (maintainers)
 
-`sudo bash image/build-image.sh <version>` on Ubuntu (needs `debootstrap gdisk dosfstools mtools xz-utils zerofree`). Node Sentinel is taken from its latest release. GitHub Actions (`.github/workflows/build-image.yml`) does it whenever a release is published and attaches the image to it. A test build without a release: Actions → Build Mining OS image → Run workflow.
+`sudo bash image/build-image.sh <version>` on Ubuntu (needs `debootstrap gdisk dosfstools mtools xz-utils zerofree`). Node Sentinel is taken from its latest signed release (the build stops if the signature is missing or wrong). GitHub Actions (`.github/workflows/build-image.yml`) does it whenever a release is published and attaches the image to it. A test build without a release: Actions → Build Mining OS image → Run workflow.
 
 ## Releasing an update (maintainers)
 
@@ -121,6 +121,8 @@ For every release:
 
 Until step 4 is done, rigs simply wait. A package that is not signed with the right key, is changed, or is older than what a rig has, is refused.
 
+Node Sentinel releases are signed with the same key: after GitHub has attached the Sentinel ZIPs to a release (e.g. `v0.27.0`), run `python tools/sign-release.py sentinel v0.27.0` and upload the three files from `dist/sentinel-0.27.0/` to that Sentinel release. Rigs (and the Sentinel program's own "Update now") only install a Sentinel release once it is signed. Sign the Sentinel release before publishing an OS release, because the image build takes the latest signed Sentinel.
+
 ## Security
 
 What a rig trusts, and why:
@@ -129,7 +131,7 @@ What a rig trusts, and why:
 |---|---|---|---|
 | OS tools, services, miner profile | this repository's releases | Ed25519 signature with the maintainer's offline key (`/etc/keryx/release-signing.pub`), version must be newer | root |
 | Miner | the miner's own GitHub release (Keryx Labs or Suprnova) | SHA-256 published with that release | user `keryx` |
-| Node Sentinel | Sentinel's GitHub release | none beyond HTTPS from GitHub | user `keryx-dash` (cannot read the escrow key, never root) |
+| Node Sentinel | Sentinel's GitHub release | Ed25519 signature of its `SHA256SUMS` with the same offline key, version must be newer | user `keryx-dash` (cannot read the escrow key, never root) |
 
 - The miner profile is never fetched on its own. Which miner, from which repository, with which arguments, only changes with a signed OS update.
 - The setup page (port 80) runs as root and therefore never loads Sentinel code.

@@ -232,7 +232,9 @@ def _as_dash(cmd):
 
 
 def sentinel():
-    """Node Sentinel from its latest release (source), in a private Python environment owned by the Sentinel user.
+    """Node Sentinel from its latest release, in a private Python environment owned by the Sentinel user.
+    Only a release signed with the release signing key is installed: its SHA256SUMS must carry a valid signature
+    (checked against /etc/keryx/release-signing.pub) and list the source package keryx-node-sentinel-<ver>.tar.gz.
     Nothing of Sentinel ever runs as root: pip and Sentinel itself run as that user."""
     prof = k.profile()
     repo = prof.get("sentinel", {}).get("repo", "neuralmarscore/keryx-node-sentinel")
@@ -240,20 +242,37 @@ def sentinel():
     ver = k.version_of(rel["tag_name"])
     st = k.state()
     app = os.path.join(k.SENTINEL_DIR, "app")
-    if st.get("sentinel_version") == ver and os.path.isfile(os.path.join(app, "app.py")):
-        k.log(f"Sentinel {ver} is up to date")
+    have = st.get("sentinel_version")
+    if have and os.path.isfile(os.path.join(app, "app.py")) and k.vtuple(ver) <= k.vtuple(have):
+        k.log(f"Sentinel {have} is up to date")
         return 0
-    k.log(f"installing Node Sentinel {ver}")
+    name = f"keryx-node-sentinel-{ver}.tar.gz"
+    assets = {a.get("name"): a for a in rel.get("assets", [])}
+    if not all(n in assets for n in (name, "SHA256SUMS", "SHA256SUMS.sig")):
+        k.log(f"Sentinel release {ver} is not signed (yet), not installing it")
+        return 1
+    k.log(f"checking the signed Node Sentinel {ver}")
     os.makedirs(k.SENTINEL_DIR, exist_ok=True)
     _own_dash(k.SENTINEL_DIR)
     work = tempfile.mkdtemp(prefix="sentinel-", dir=k.SENTINEL_DIR)
     try:
-        tar = os.path.join(work, "src.tar.gz")
-        with open(tar, "wb") as f:
-            f.write(k.fetch(rel["tarball_url"], timeout=120))
+        files = {}
+        for n in (name, "SHA256SUMS", "SHA256SUMS.sig"):
+            files[n] = os.path.join(work, n)
+            with open(files[n], "wb") as f:
+                f.write(k.fetch(assets[n]["browser_download_url"], timeout=120))
+        if not k.verify_signature(files["SHA256SUMS"], files["SHA256SUMS.sig"]):
+            raise RuntimeError("signature is NOT valid, the release was not made by the Node Sentinel maintainer")
+        lines = open(files["SHA256SUMS"], encoding="utf-8").read().splitlines()
+        if not lines or lines[0].split() != ["keryx-node-sentinel", ver]:   # an old signed list must not pass as new
+            raise RuntimeError(f"SHA256SUMS is for {lines[0] if lines else '?'}, not for {ver}")
+        sums = {p[1].lstrip("*"): p[0].lower() for p in (ln.split() for ln in lines[1:]) if len(p) == 2}
+        if sums.get(name) != k.sha256_file(files[name]):
+            raise RuntimeError(f"{name} does not match the signed checksum")
+        k.log("signature OK")
         x = os.path.join(work, "x")
         os.makedirs(x)
-        k.safe_extract(tar, x)
+        k.safe_extract(files[name], x)
         top = os.path.join(x, os.listdir(x)[0])
         if not os.path.isfile(os.path.join(top, "app.py")):
             raise RuntimeError("Sentinel archive has no app.py")
@@ -270,7 +289,8 @@ def sentinel():
         shutil.move(top, app)
         shutil.rmtree(old, ignore_errors=True)
     except Exception as e:
-        k.log(f"Sentinel update failed, keeping the old one: {e}")
+        k.log(f"Sentinel update refused or failed, keeping the old one: {e}")
+        k.save_json(k.UPDATE_FILE, {**k.load_json(k.UPDATE_FILE), "last_error": f"Sentinel {ver}: {e}"})
         return 1
     finally:
         shutil.rmtree(work, ignore_errors=True)
