@@ -110,13 +110,13 @@ It checks the NVIDIA driver, asks for wallet, rig name, mode, AI tier and auto-u
 
 Rigs with auto-update on check this repository's releases every 6 hours, but they only install a release that carries a **signed tools package**. The private signing key stays on the maintainer's computer, never on GitHub.
 
-Once: `pip install cryptography`, then `python tools/sign-release.py keygen`. Keep the `.key` file and its password safe (and backed up), commit `bin/release-signing.pub`.
+Once: `pip install cryptography`, then `python tools/sign-release.py keygen` (only Python is needed, git is optional). Keep the `.key` file and its password safe (and backed up), and put the printed `release-signing.pub` into `bin/` of this repository.
 
 For every release:
 
 1. Raise `VERSION` (e.g. `0.2.1`), push to `main`.
 2. On GitHub create a **Release** with the tag `v0.2.1`. GitHub builds the USB image and attaches it.
-3. On your computer: `git pull --tags`, then `python tools/sign-release.py sign v0.2.1`.
+3. On your computer: `python tools/sign-release.py sign v0.2.1` (uses your git checkout if there is one, otherwise downloads the tag from GitHub).
 4. Upload the two files from `dist/` (`keryx-mining-os-tools-0.2.1.tar.gz` and `.sig`) to that release.
 
 Until step 4 is done, rigs simply wait. A package that is not signed with the right key, is changed, or is older than what a rig has, is refused.

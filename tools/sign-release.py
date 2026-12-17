@@ -1,25 +1,32 @@
 #!/usr/bin/env python3
 """Signs a Keryx Mining OS release, so rigs accept it as an update. Run it on YOUR computer, never on GitHub.
 
-Once (makes your signing key; keep the .key file and its password safe, and make a backup):
+Works with just Python (git is optional). Once (makes your signing key; keep the .key file and its password safe,
+and make a backup):
     pip install cryptography
-    python tools/sign-release.py keygen
+    python sign-release.py keygen
+    -> upload the printed release-signing.pub to the repository folder bin/ (or commit it)
 
 For every release (after the tag exists, e.g. v0.2.0, and VERSION in that tag says 0.2.0):
-    python tools/sign-release.py sign v0.2.0
+    python sign-release.py sign v0.2.0
     -> dist/keryx-mining-os-tools-0.2.0.tar.gz and .tar.gz.sig: upload both files to the GitHub release.
 
 Rigs only install OS updates whose package is signed with the private key that belongs to bin/release-signing.pub.
 The private key never goes to GitHub, so a hacked GitHub account alone cannot take over the rigs.
 """
 import getpass
+import io
 import os
 import subprocess
 import sys
+import tarfile
+import urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PUB = os.path.join(REPO, "bin", "release-signing.pub")
 KEY = os.environ.get("KERYX_SIGNING_KEY", os.path.join(os.path.expanduser("~"), ".keryx", "keryx-release-signing.key"))
+PUB_COPY = os.path.join(os.path.dirname(KEY), "release-signing.pub")
+GITHUB_REPO = "neuralmarscore/keryx-mining-os"
 
 try:
     from cryptography.hazmat.primitives import serialization
@@ -44,31 +51,51 @@ def keygen():
         os.chmod(KEY, 0o600)
     except OSError:
         pass
-    os.makedirs(os.path.dirname(PUB), exist_ok=True)
-    with open(PUB, "wb") as f:
-        f.write(k.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
-    print(f"Private key (keep secret, make a backup): {KEY}")
-    print(f"Public key (commit and push this one):    {PUB}")
+    pub = k.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    for path in [PUB_COPY] + ([PUB] if os.path.isdir(os.path.dirname(PUB)) else []):
+        with open(path, "wb") as f:
+            f.write(pub)
+    print(f"Private key (keep secret, make a backup, never upload): {KEY}")
+    print(f"Public key (upload this one to the repository folder bin/): {PUB_COPY}")
+
+
+def _package(tag, ver, out):
+    """The tagged source as a .tar.gz: from the local git checkout if there is one, else downloaded from GitHub."""
+    try:
+        inner = subprocess.run(["git", "-C", REPO, "show", f"{tag}:VERSION"], capture_output=True, text=True)
+        if inner.returncode == 0:
+            subprocess.run(["git", "-C", REPO, "archive", "--format=tar.gz", f"--prefix=keryx-mining-os-{ver}/", "-o", out, tag], check=True)
+            return inner.stdout.strip()
+    except OSError:
+        pass                                       # no git installed
+    url = f"https://codeload.github.com/{GITHUB_REPO}/tar.gz/refs/tags/{tag}"
+    print(f"Downloading {url}")
+    data = urllib.request.urlopen(url, timeout=120).read()
+    with tarfile.open(fileobj=io.BytesIO(data)) as t:
+        names = [m for m in t.getmembers() if m.name.count("/") == 1 and m.name.endswith("/VERSION")]
+        inner = t.extractfile(names[0]).read().decode().strip() if names else ""
+    with open(out, "wb") as f:
+        f.write(data)
+    return inner
 
 
 def sign(tag):
     ver = tag[1:] if tag[:1] in "vV" else tag
-    inner = subprocess.run(["git", "-C", REPO, "show", f"{tag}:VERSION"], capture_output=True, text=True)
-    if inner.returncode != 0:
-        sys.exit(f"Tag {tag} not found here. Run 'git fetch --tags' first.")
-    if inner.stdout.strip() != ver:
-        sys.exit(f"VERSION in {tag} says {inner.stdout.strip()!r}, expected {ver!r}. Fix VERSION, then tag again.")
-    os.makedirs(os.path.join(REPO, "dist"), exist_ok=True)
-    out = os.path.join(REPO, "dist", f"keryx-mining-os-tools-{ver}.tar.gz")
-    subprocess.run(["git", "-C", REPO, "archive", "--format=tar.gz", f"--prefix=keryx-mining-os-{ver}/", "-o", out, tag], check=True)
+    os.makedirs(os.path.join(os.getcwd(), "dist"), exist_ok=True)
+    out = os.path.join(os.getcwd(), "dist", f"keryx-mining-os-tools-{ver}.tar.gz")
+    inner = _package(tag, ver, out)
+    if inner != ver:
+        os.remove(out)
+        sys.exit(f"VERSION in {tag} says {inner!r}, expected {ver!r}. Fix VERSION, then tag again.")
     with open(KEY, "rb") as f:
         key = serialization.load_pem_private_key(f.read(), getpass.getpass("Password of the signing key: ").encode())
     data = open(out, "rb").read()
     sig = key.sign(data)
     key.public_key().verify(sig, data)
     pub = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
-    if os.path.exists(PUB) and open(PUB, "rb").read().strip() != pub.strip():
-        sys.exit(f"This key does not match {PUB}. Rigs would refuse the update.")
+    for known in (PUB, PUB_COPY):
+        if os.path.exists(known) and open(known, "rb").read().strip() != pub.strip():
+            sys.exit(f"This key does not match {known}. Rigs would refuse the update.")
     with open(out + ".sig", "wb") as f:
         f.write(sig)
     print(f"Signed. Upload both files to the GitHub release {tag}:\n  {out}\n  {out}.sig")
