@@ -138,6 +138,15 @@ What a rig trusts, and why:
 - Rigs that started on 0.1.0 had no signing key yet: they take the key from the first update (0.2.0) once, and from then on only accept signed updates.
 - Found a problem? Please report it privately to `raran88` on Discord rather than in a public issue.
 
+## Forking
+
+Forks are welcome (GPL-3.0, see [License](#license)). Rigs only accept updates signed with the key in `/etc/keryx/release-signing.pub`, so a fork can never push updates to rigs running this OS, and this project's releases never reach rigs running a fork. To run your own fork with working updates:
+
+1. `python tools/sign-release.py keygen` to make your own signing key, and put your `release-signing.pub` into `bin/`.
+2. Change the repositories in `bin/miner-profile.json` (`sentinel`, `os`), `OS_REPO` in `bin/keryxos.py`, `GITHUB_REPO`/`SENTINEL_REPO` in `tools/sign-release.py` and `SENTINEL_REPO` in `image/build-image.sh`.
+3. If you also fork Node Sentinel: put your public key into `RELEASE_KEY_PEM` in its `sentinel/signing.py`.
+4. Sign your releases as described above. Without your own key, a fork builds and runs, but its rigs refuse every OS and Sentinel update.
+
 ## Credits
 
 Idea: **rocknrollfella** · built by **RaRan88** with Claude · miners: [keryx-miner](https://github.com/Keryx-Labs/keryx-miner) by Keryx Labs (default) and [keryx-miner-supr](https://github.com/ocminer/keryx-miner-supr) by ocminer / Suprnova (optional). Each miner has its own license; this OS only downloads and starts their official releases.
