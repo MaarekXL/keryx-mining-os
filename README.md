@@ -138,7 +138,7 @@ What a rig trusts, and why:
 
 ## Credits
 
-Idea: **rocknrollfella** · built by **RaRan88** with Claude · miner: [keryx-miner-supr](https://github.com/ocminer/keryx-miner-supr) by ocminer / Suprnova (its own license; this OS only downloads and starts the official release).
+Idea: **rocknrollfella** · built by **RaRan88** with Claude · miners: [keryx-miner](https://github.com/Keryx-Labs/keryx-miner) by Keryx Labs (default) and [keryx-miner-supr](https://github.com/ocminer/keryx-miner-supr) by ocminer / Suprnova (optional). Each miner has its own license; this OS only downloads and starts their official releases.
 
 Feedback and bugs: [Issues](../../issues) · Discord: `raran88`
 
