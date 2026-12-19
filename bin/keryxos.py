@@ -324,3 +324,47 @@ def _fake_systemctl(action, unit="keryx-miner", *_):
             except OSError:
                 return False
     return True
+
+
+# --- known KRX pools (from the signed miner profile) and a ping to pick the fastest one ---
+def pools(prof=None):
+    """[(name, fee or None, web, official_only, [(label, url), ...])] from the miner profile."""
+    out = []
+    for p in (prof or profile()).get("pools", []):
+        if isinstance(p, dict) and p.get("name"):
+            out.append((p["name"], p.get("fee"), p.get("web", ""), bool(p.get("official_only")),
+                        [(s[0], s[1]) for s in p.get("servers", []) if isinstance(s, list) and len(s) == 2]))
+    return out
+
+
+def pool_urls(prof=None):
+    return {url for *_, servers in pools(prof) for _, url in servers}
+
+
+def tcp_ping(url, tries=2, timeout=2.0):
+    """Fastest TCP connect time in ms to a stratum URL (stratum+tcp://host:port), or None."""
+    u = urllib.parse.urlparse(url)
+    try:
+        host, port = u.hostname, u.port
+    except ValueError:
+        return None
+    if not host or not port:
+        return None
+    best = None
+    for _ in range(tries):
+        t0 = time.perf_counter()
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                ms = (time.perf_counter() - t0) * 1000
+        except OSError:
+            continue
+        best = ms if best is None else min(best, ms)
+    return best
+
+
+def ping_pools(prof=None, pinger=None):
+    """{url: ms | None} for every listed pool server, measured in parallel."""
+    from concurrent.futures import ThreadPoolExecutor
+    urls = sorted(pool_urls(prof))
+    with ThreadPoolExecutor(max_workers=12) as ex:
+        return dict(zip(urls, ex.map(pinger or tcp_ping, urls)))

@@ -1,5 +1,5 @@
 {
-  "profile_version": 2,
+  "profile_version": 3,
   "_comment": "Everything the rig needs to know about the miners. This file only reaches rigs inside a signed OS release, never on its own.",
   "default_miner": "official",
   "miners": {
@@ -10,11 +10,41 @@
       "checksums_asset": "",
       "start": "keryx-miner",
       "min_driver": 595,
-      "args": ["-s", "{server}", "--mining-address", "{address}", "--models-dir", "{models}",
-               "--escrow-key-file", "{state}/escrow.key", "--escrow-state-file", "{state}/escrow_state.json",
-               "--stats-bind", "127.0.0.1", "--stats-port", "4067"],
-      "tier_flags": {"auto": [], "very-light": ["--very-light"], "light": ["--light"], "default": [],
-                     "high": ["--high"], "very-high": ["--very-high"], "max": ["--max"]},
+      "args": [
+        "-s",
+        "{server}",
+        "--mining-address",
+        "{address}",
+        "--models-dir",
+        "{models}",
+        "--escrow-key-file",
+        "{state}/escrow.key",
+        "--escrow-state-file",
+        "{state}/escrow_state.json",
+        "--stats-bind",
+        "127.0.0.1",
+        "--stats-port",
+        "4067"
+      ],
+      "tier_flags": {
+        "auto": [],
+        "very-light": [
+          "--very-light"
+        ],
+        "light": [
+          "--light"
+        ],
+        "default": [],
+        "high": [
+          "--high"
+        ],
+        "very-high": [
+          "--very-high"
+        ],
+        "max": [
+          "--max"
+        ]
+      },
       "pool_default": "stratum+tcp://krx.suprnova.cc:4401",
       "solo_default": "grpc://127.0.0.1:22110",
       "api": "http://127.0.0.1:4067/v1/miner/stats",
@@ -30,8 +60,19 @@
       "start": "run.sh",
       "legacy_below_compute": 7.5,
       "min_driver": 570,
-      "args": ["-a", "{address}", "-s", "{server}", "--tier", "{tier}",
-               "--model-dir", "{models}", "--api-bind", "127.0.0.1:4067", "--no-tui"],
+      "args": [
+        "-a",
+        "{address}",
+        "-s",
+        "{server}",
+        "--tier",
+        "{tier}",
+        "--model-dir",
+        "{models}",
+        "--api-bind",
+        "127.0.0.1:4067",
+        "--no-tui"
+      ],
       "pool_default": "stratum+tcp://krx.suprnova.cc:4401",
       "solo_default": "grpc://127.0.0.1:22110",
       "api": "http://127.0.0.1:4067/stats",
@@ -45,5 +86,101 @@
   },
   "os": {
     "repo": "neuralmarscore/keryx-mining-os"
-  }
+  },
+  "pools": [
+    {
+      "name": "Suprnova",
+      "fee": 1.0,
+      "web": "https://krx.suprnova.cc/",
+      "servers": [
+        [
+          "small cards",
+          "stratum+tcp://krx.suprnova.cc:4401"
+        ],
+        [
+          "standard",
+          "stratum+tcp://krx.suprnova.cc:4404"
+        ]
+      ]
+    },
+    {
+      "name": "NeuroPool",
+      "fee": 0.0,
+      "web": "https://neuropool.net/krx",
+      "servers": [
+        [
+          "EU",
+          "stratum+tcp://eu.neuropool.net:10211"
+        ],
+        [
+          "US",
+          "stratum+tcp://us.neuropool.net:10211"
+        ]
+      ]
+    },
+    {
+      "name": "NeuroPool holder reward 90 d",
+      "fee": 2.0,
+      "web": "https://neuropool.net/krx",
+      "servers": [
+        [
+          "EU",
+          "stratum+tcp://eu.neuropool.net:10290"
+        ],
+        [
+          "US",
+          "stratum+tcp://us.neuropool.net:10290"
+        ]
+      ]
+    },
+    {
+      "name": "NushyPool",
+      "fee": 1.0,
+      "web": "https://nushypool.com/krx/pool",
+      "official_only": true,
+      "servers": [
+        [
+          "Europe",
+          "stratum+tcp://nushypool.com:40016"
+        ],
+        [
+          "North America",
+          "stratum+tcp://us.nushypool.com:40016"
+        ],
+        [
+          "Asia",
+          "stratum+tcp://as.nushypool.com:40016"
+        ]
+      ]
+    },
+    {
+      "name": "Nodvexa",
+      "fee": 0.0,
+      "web": "https://nodvexa.eu/krx",
+      "servers": [
+        [
+          "Europe, TLS",
+          "stratum+ssl://nodvexa.eu:5555"
+        ]
+      ]
+    },
+    {
+      "name": "Cryo Pool",
+      "fee": 1.0,
+      "web": "https://cryo-pool.com/krx",
+      "servers": []
+    },
+    {
+      "name": "KeryxPool",
+      "fee": null,
+      "web": "https://keryxpool.com/",
+      "servers": []
+    },
+    {
+      "name": "CommunistPool",
+      "fee": null,
+      "web": "https://communistpool.com/krx",
+      "servers": []
+    }
+  ]
 }
