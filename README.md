@@ -21,6 +21,7 @@ A small, headless operating system for Keryx mining rigs with NVIDIA cards. Flas
 - **AI models on a second disk (optional):** the wizard can format a spare disk for the AI models. It asks first, and never touches the system stick or a disk in use.
 - **Node Sentinel preinstalled** on port 8501, with your wallet and node filled in.
 - **Automatic updates with rollback:** every 6 hours. If a new miner does not start, the rig goes back to the previous one and skips that version.
+- **Pool list with ping (new in 0.4.0):** the setup lists the known KRX pools (Suprnova, NeuroPool, NushyPool, Nodvexa, and a field for Cryo Pool, KeryxPool, CommunistPool or any other pool) with their fee and the ping from your rig, fastest first. The list ships inside the signed OS tools.
 - **Farm control from your PC (new in 0.3.0):** pair the rig once with Node Sentinel on your PC and steer it from Sentinel's FARM tab: restart, stop or start the miner, reboot the rig, set power limit, core and memory clock and fans per card, and save overclock profiles for several rigs. End-to-end encrypted and signed, see [Farm control](#farm-control).
 - **Miner profile:** where each miner comes from and how it is started lives in [`bin/miner-profile.json`](bin/miner-profile.json). It is part of the signed OS tools, so it can only change with a signed OS update, never on its own.
 
@@ -106,7 +107,7 @@ It checks the NVIDIA driver, asks for wallet, rig name, mode, AI tier and auto-u
 
 ## Known limitations (beta)
 
-- Tested in a virtual PC (UEFI): boot, growing the stick, rig identity, rig screen, setup page and Sentinel work. **Not yet tested on real rigs:** the NVIDIA driver install at first start, formatting a second disk, legacy BIOS boot.
+- Tested in a virtual PC (UEFI): boot, growing the stick, rig identity, rig screen, setup page and Sentinel work. **Not yet tested on real rigs:** the NVIDIA driver install at first start, formatting a second disk, legacy BIOS boot. If you have a rig, the [hardware test checklist](docs/HARDWARE-TEST.md) walks you through it.
 - Solo mode needs a `keryxd` node in your network or on the rig. The OS does not install the node yet, because there is no official Linux build.
 - NVIDIA only (the Keryx miner is CUDA). AMD cards are not supported.
 - The official miner (0.6.3 and newer) needs NVIDIA driver 595 or newer. If Ubuntu's recommended driver is older, `keryx-update` logs a warning; not tested on real rigs yet.

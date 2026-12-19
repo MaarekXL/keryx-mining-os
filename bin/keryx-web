@@ -259,7 +259,7 @@ def wizard(f, err=""):
         opt = lambda v, i, t, d, extra="": (f'<label class="opt"><input type="radio" name="mode" value="{v}" {"checked" if m == v else ""}>'
                                             f'<div class="panel cut">{ic(i, 44)}<b>{t}</b>{d}{extra}</div></label>')
         body = f'<div class="opts">' + opt("pool", "bolt", "POOL · NO NODE", "The miner talks directly to the pool. Easiest.",
-                                           f'<label>POOL URL</label><input type="text" name="server" value="{e("server") or html.escape(prof.get("pool_default", ""))}">') \
+                                           pool_picker(f, prof)) \
             + opt("solo-net", "ram", "NODE IN MY NETWORK", "Solo mining with a node that already runs at home, e.g. on a mini PC.",
                   f'<label>NODE IP ADDRESS</label><input type="text" name="node_host" value="{e("node_host")}" placeholder="192.168.1.20">') \
             + opt("solo-local", "cube", "NODE ON THIS RIG", "Solo with a keryxd that runs on this machine. "
@@ -306,8 +306,45 @@ def wizard(f, err=""):
                 f'<input type="hidden" name="step" value="{step}"><div class="foot">{back}{nxt}</div></form>', step)
 
 
+PINGS = {"t": 0.0, "res": {}}
+
+
+def pool_pings():
+    """Ping of every known pool server, measured at most every 5 minutes (a few seconds, all in parallel)."""
+    if time.time() - PINGS["t"] > 300:
+        PINGS["res"], PINGS["t"] = k.ping_pools(), time.time()
+    return PINGS["res"]
+
+
+def pool_picker(f, prof):
+    """Drop-down of the known KRX pools with fee and ping (fastest first), plus a field for any other pool."""
+    pings = pool_pings()
+    rows = []
+    for name, fee, web, official_only, servers in k.pools():
+        for label, url in servers:
+            ms = pings.get(url)
+            rows.append((ms if ms is not None else 9e9, name, label, url, fee, official_only))
+    rows.sort()
+    cur = f.get("pool_pick") or (f.get("server") if f.get("server") in k.pool_urls() else "") or (rows[0][3] if rows else "other")
+    opts = "".join(
+        f'<option value="{html.escape(url)}" {"selected" if url == cur else ""}>{html.escape(name)} · {html.escape(label)}'
+        f' · {"?" if fee is None else f"{fee:g} %"} fee · {"no answer" if ms >= 9e9 else f"{ms:.0f} ms"}'
+        f'{" · official miner only" if off else ""}</option>'
+        for ms, name, label, url, fee, off in rows)
+    opts += f'<option value="other" {"selected" if cur == "other" else ""}>Other pool (enter its URL below)</option>'
+    others = ", ".join(name for name, _, _, _, servers in k.pools() if not servers)
+    other_val = e_(f.get("server")) if f.get("server") and f.get("server") not in k.pool_urls() else ""
+    return (f'<label>POOL (FASTEST FIRST)</label><select name="pool_pick" style="font-size:15px">{opts}</select>'
+            f'<label>OTHER POOL URL</label><input type="text" name="server" value="{other_val}" placeholder="stratum+ssl://host:port">'
+            + (f'<div class="mut" style="font-size:14px;margin-top:6px">{html.escape(others)}: copy the URL from the pool website.</div>' if others else ""))
+
+
+def e_(v):
+    return html.escape(v or "")
+
+
 def fields_of(step):
-    return [("wallet", "worker"), ("mode", "server", "node_host"), ("miner", "tier", "disk", "erase_ok", "auto_update"), ()][min(step, 3)]
+    return [("wallet", "worker"), ("mode", "pool_pick", "server", "node_host"), ("miner", "tier", "disk", "erase_ok", "auto_update"), ()][min(step, 3)]
 
 
 def build_cfg(f):
@@ -324,7 +361,16 @@ def build_cfg(f):
     cfg["miner"] = f.get("miner") if f.get("miner") in miners else k.profile().get("default_miner")
     mode = f.get("mode") or "pool"
     if mode == "pool":
-        s = f.get("server", "").strip() or miners.get(cfg["miner"], {}).get("pool_default", "")
+        pick = f.get("pool_pick", "")
+        if pick and pick != "other":
+            if pick not in k.pool_urls():
+                return None, None, "Please pick a pool from the list."
+            s = pick
+        else:
+            s = f.get("server", "").strip() or miners.get(cfg["miner"], {}).get("pool_default", "")
+        _pool = next((p for p in k.pools() if any(u == s for _, u in p[4])), None)
+        if _pool and _pool[3] and cfg["miner"] != "official" and f.get("miner"):
+            return None, None, f"{_pool[0]} only works with the official miner. Pick the official miner or another pool."
         if not s.startswith(("stratum+tcp://", "stratum+ssl://")) or not re.fullmatch(r"[\w+:/.\-]+", s):
             return None, None, "Pool URL must start with stratum+tcp:// or stratum+ssl://"
         cfg.update(mode="pool", server=s, node_ws="")

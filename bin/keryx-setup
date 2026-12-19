@@ -37,6 +37,25 @@ def choose(q, options, default=1):
     return options[int(n) - 1][0]
 
 
+def pick_pool(old, m, kind):
+    """Known pools with fee and ping (fastest first), or any other pool URL."""
+    print("  measuring the ping to the known pools ...")
+    pings = k.ping_pools()
+    rows = sorted(((pings.get(url) if pings.get(url) is not None else 9e9), name, label, url, fee, off)
+                  for name, fee, _, off, servers in k.pools() for label, url in servers
+                  if not (off and kind != "official"))
+    opts = [(url, f"{name} · {label} · {'?' if fee is None else f'{fee:g} %'} fee · "
+                  f"{'no answer' if ms >= 9e9 else f'{ms:.0f} ms'}") for ms, name, label, url, fee, off in rows]
+    opts.append(("other", "Other pool (type its URL)"))
+    prev = old.get("server") if old.get("mode") == "pool" else ""
+    default = next((i for i, (u, _) in enumerate(opts, 1) if u == prev), 1 if rows else len(opts))
+    url = choose("Which pool? (fastest first)", opts, default)
+    if url != "other":
+        return url
+    return ask("Pool URL", prev or m.get("pool_default", ""), lambda v: v.startswith(("stratum+tcp://", "stratum+ssl://")),
+               hint="Cryo Pool, KeryxPool and CommunistPool: copy the URL from the pool website.")
+
+
 def port_open(host, port):
     try:
         with socket.create_connection((host, port), timeout=2):
@@ -99,8 +118,7 @@ def main():
     m = miners.get(kind, {})
     cfg = {"wallet": wallet, "worker": worker, "miner": kind}
     if mode == "pool":
-        cfg.update(mode="pool", server=ask("Pool URL", old.get("server") if old.get("mode") == "pool" else m.get("pool_default", ""),
-                                           lambda v: v.startswith(("stratum+tcp://", "stratum+ssl://"))), node_ws="")
+        cfg.update(mode="pool", server=pick_pool(old, m, kind), node_ws="")
     else:
         if mode == "solo-net":
             ip = ask("IP address of the node", (old.get("node_host") or ""), lambda v: bool(re.match(r"^[A-Za-z0-9.-]+$", v)))
