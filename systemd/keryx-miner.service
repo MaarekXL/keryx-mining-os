@@ -1,9 +1,10 @@
 [Unit]
 Description=Keryx miner (Keryx Mining OS)
-After=network-online.target
+# the second unit is the optional disk for the AI models (keryx-data-disk); without one this has no effect
+After=network-online.target var-lib-keryx-models.mount
 Wants=network-online.target
-StartLimitIntervalSec=600
-StartLimitBurst=10
+# never give up: a pool, node or driver problem may last for hours, and nobody is there to start the miner again
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -18,6 +19,9 @@ KillSignal=SIGINT
 TimeoutStopSec=60
 Restart=on-failure
 RestartSec=15
+# after repeated crashes wait longer, up to 2 minutes (systemd 254+, older ones ignore these two lines)
+RestartSteps=5
+RestartMaxDelaySec=120
 RestartPreventExitStatus=78
 Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
 Nice=-5

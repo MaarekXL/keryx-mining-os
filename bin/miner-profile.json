@@ -10,6 +10,9 @@
       "checksums_asset": "",
       "start": "keryx-miner",
       "min_driver": 595,
+      "refuses_driver_below": 595,
+      "refuses_driver_since": "0.6.3",
+      "update_gb": 3,
       "args": [
         "-s",
         "{server}",
@@ -25,6 +28,10 @@
         "127.0.0.1",
         "--stats-port",
         "4067"
+      ],
+      "solo_args": [
+        "--escrow-cert-file",
+        "{state}/escrow.cert"
       ],
       "tier_flags": {
         "auto": [],
@@ -69,6 +76,8 @@
       "start": "run.sh",
       "legacy_below_compute": 7.5,
       "min_driver": 570,
+      "update_gb": 4,
+      "update_gb_legacy": 6.5,
       "args": [
         "-a",
         "{address}",
@@ -82,12 +91,24 @@
         "127.0.0.1:4067",
         "--no-tui"
       ],
+      "solo_args": [
+        "--escrow-key-file",
+        "{state}/escrow.key",
+        "--escrow-cert-file",
+        "{state}/escrow.cert",
+        "--escrow-state-file",
+        "{state}/escrow_state.json"
+      ],
       "pool_default": "stratum+tcp://krx.suprnova.cc:4401",
       "solo_default": "grpc://127.0.0.1:22110",
       "api": "http://127.0.0.1:4067/stats",
       "healthy_after_seconds": 90,
       "stop_signal": "SIGINT"
     }
+  },
+  "node": {
+    "repo": "Keryx-Labs/keryx-node",
+    "asset": "keryx-node-{tag}-linux-amd64.zip"
   },
   "sentinel": {
     "repo": "neuralmarscore/keryx-node-sentinel",

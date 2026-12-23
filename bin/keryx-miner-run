@@ -3,12 +3,30 @@
 import os
 import socket
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import keryxos as k  # noqa: E402
 
 
+def wait_for_models_disk(poll=10):
+    """The disk may be slow to start, or be plugged in later. No restarts meanwhile: they would count as crashes."""
+    told = False
+    while True:
+        problem = k.models_disk_problem()
+        if not problem:
+            return
+        if not told:
+            print(f"keryx-miner-run: waiting. {problem}", file=sys.stderr, flush=True)
+            told = True
+        time.sleep(poll)
+
+
 def main():
+    try:
+        wait_for_models_disk()
+    except KeyboardInterrupt:                      # systemctl stop
+        return 0
     prof = k.profile()                             # local file only: the miner must start even without internet
     rig = k.rig()
     kind, m = k.miner_profile(prof, rig)
@@ -20,6 +38,14 @@ def main():
     if not os.path.isfile(start) or k.state().get("miner_kind", kind) != kind:
         print(f"keryx-miner-run: the {kind} miner is not installed, run: sudo keryx-update install", file=sys.stderr)
         return 78
+    problem = k.solo_problem(rig)
+    if problem:
+        print(f"keryx-miner-run: {problem} Run: sudo keryx-setup && sudo systemctl restart keryx-miner", file=sys.stderr)
+        return 78
+    problem = k.driver_problem(kind, k.state().get("miner_version") or "", prof)
+    if problem:                                    # the miner would first download its models and then refuse, again and again
+        print(f"keryx-miner-run: {problem}", file=sys.stderr)
+        return 78
     pool = rig.get("mode") == "pool"
     server = rig.get("server") or (m["pool_default"] if pool else m["solo_default"])
     worker = rig.get("worker") or socket.gethostname()
@@ -28,16 +54,26 @@ def main():
             "state": k.ESCROW_DIR,
             # pool: the worker name goes after the address; solo: rewards go to the plain address
             "address": f"{rig['wallet']}.{worker}" if pool else rig["wallet"]}
-    args = [a.format(**fill) for a in m["args"]]
+    args = [a.format(**fill) for a in m["args"] + k.solo_args(rig, m)]
     if "tier_flags" in m:
-        args += m["tier_flags"].get(tier, [])
+        for _ in range(10):                        # right after booting the driver may need a moment to list the cards
+            if tier != "auto" or k.gpu_vram():
+                break
+            time.sleep(3)
+    try:
+        k.look_at_network()
+        k.make_room(rig)
+    except Exception as e:                         # never keeps the miner from starting
+        print(f"keryx-miner-run: could not make room for the AI models: {e}", file=sys.stderr, flush=True)
+    if "tier_flags" in m:
+        args += k.tier_args(rig, m)
     if rig.get("devices"):
         args += ["--cuda-device", str(rig["devices"])]
     args += [a for a in str(rig.get("extra_args") or "").split() if a]
     os.makedirs(k.MODELS, exist_ok=True)
     env = dict(os.environ)
     env["LD_LIBRARY_PATH"] = cur + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")  # CUDA libs ship next to the binary
-    env.setdefault("HOME", k.VAR)
+    env["HOME"] = k.MINER_HOME if os.path.isdir(k.MINER_HOME) else k.VAR       # the miner keeps its IPFS data there
     print(f"[keryx-os] starting {kind} miner {k.state().get('miner_version', '?')}: {os.path.basename(start)} {' '.join(args)}", flush=True)
     os.chdir(cur)
     os.execve(start, [start, *args], env)
