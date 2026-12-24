@@ -14,7 +14,8 @@ SupplementaryGroups=video render
 ExecStart=/opt/keryx/bin/keryx-miner-run
 StandardOutput=append:/var/lib/keryx/logs/keryx-miner.log
 StandardError=inherit
-# the miner shuts down cleanly on SIGINT; never kill -9 it
+# the miner shuts down cleanly on SIGINT; never kill -9 it. ExecStop only acts on one that does not mine yet
+ExecStop=/opt/keryx/bin/keryx-miner-run --stop
 KillSignal=SIGINT
 TimeoutStopSec=60
 Restart=on-failure

@@ -75,6 +75,8 @@ Notes:
 - **Maintenance login:** press Ctrl+Alt+F2. User `miner`, password `keryx`. You must pick a new password at the first login.
 - **SSH** is off. Turn it on after you changed the password: `sudo systemctl enable --now ssh`.
 - The first start of the miner downloads its AI model (several GB). Shares follow after that.
+- With the official miner the OS fetches the model from Keryx Labs' own mirror on Hugging Face, goes on where it was after an interruption and checks it (SHA-256). If the mirror fails, the miner downloads the model itself over IPFS.
+- Solo: the miner only starts once the node has caught up with the network, which can take hours for a new node. The rig's screen says so meanwhile.
 
 ## Features
 
@@ -183,6 +185,7 @@ What a rig trusts, and why:
 | What | Where from | How it is checked | Runs as |
 |---|---|---|---|
 | OS tools, services, miner profile | this repository's releases | Ed25519 signature with the maintainer's offline key (`/etc/keryx/release-signing.pub`), version must be newer | root |
+| AI models (official miner) | Keryx Labs' mirror on Hugging Face, a fixed revision | SHA-256 from the signed miner profile, then the miner's own check | user `keryx` |
 | USB image (you, before flashing) | this repository's releases, built by GitHub | Ed25519 signature of its `.sha256` file with the same offline key, see [Check the image](#check-the-image-optional) | – |
 | Miner | the miner's own GitHub release (Keryx Labs or Suprnova) | SHA-256 published with that release | user `keryx` |
 | Commands from your PC (farm control) | a PC you paired with the code from the rig's screen | TLS 1.3, Ed25519 signature of every command with that PC's key, growing counter, fixed command list, limits per card | root (`keryx-control`) |

@@ -45,6 +45,8 @@ stick of 16 GB or more (see "Which stick size" in the README), a phone or PC in 
 
 - [ ] 5.1 The official miner is downloaded and verified, the install log ends with "RIG READY".
 - [ ] 5.2 The first start downloads the AI model (several GB). Hashrate then shows on the rig screen and in Sentinel.
+- [ ] 5.2d Official miner: the miner log says `downloading the AI model ... from huggingface.co` and `checksum OK`. Unplug the network cable for a minute meanwhile: the download goes on where it was.
+- [ ] 5.2e `sudo systemctl stop keryx-miner` ends the miner within about 10 seconds, also while it downloads or loads its AI model.
 - [ ] 5.2b AI tier `auto` (official miner): `grep 'starting official' /var/lib/keryx/logs/keryx-miner.log | tail -1` shows the flag of your
   biggest card (24 GB `--high`, 32 GB `--very-high`, 48 GB `--ultra`; 16 GB has none), and the miner names the same tier.
 - [ ] 5.2a After the First Contact upgrade (DAA 189,350,000): `keryx-update status` shows a miner newer than 0.6.4 (official) or 0.18.5 (Suprnova), and shares are still accepted.
@@ -54,6 +56,7 @@ stick of 16 GB or more (see "Which stick size" in the README), a phone or PC in 
 - [ ] 5.5 Pull the network cable for a minute: the miner reconnects by itself.
 - [ ] 5.6 Reboot the rig: mining starts again without any input.
 - [ ] 5.6b Solo only: with a node older than 1.7.0 the rig's screen says so within two minutes after the miner has connected, and no longer once the node is updated and the miner has connected again.
+- [ ] 5.6e Solo only, with a new node: the rig's screen says that the node is still catching up with the network. The miner starts by itself when it is done, and only then downloads its AI model.
 - [ ] 5.6c Solo only: with an older node running as a systemd service, `sudo keryx-update node` installs the newest one, the node restarts with the same settings and keeps its data, and the miner connects again.
 - [ ] 5.6d The same on a separate Linux PC with `sudo bash install.sh --node`.
 - [ ] 5.7 Solo only: the last setup page shows the rig's key, the wallet (card "Authorise a miner") returns a code, the setup accepts it, and the miner log shows no escrow error. After `sudo keryx-update install` it still mines without asking again.

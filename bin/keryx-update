@@ -93,7 +93,8 @@ def _healthy(prof):
             except Exception:
                 pass
         time.sleep(3)
-    return (True, "") if api_ok else (False, "miner API did not answer")
+    # still waiting for the node, or downloading the AI model: that takes longer than we wait here
+    return (True, "") if api_ok or k.preparing() else (False, "miner API did not answer")
 
 
 def install(version=None):
@@ -260,7 +261,9 @@ def verify():
     elif status == "active":                       # "inactive": stopped by hand, so there is nothing to judge
         stats = k.miner_stats()
         hashrate, size = k.hashrate_of(stats), _models_size()
-        if hashrate or (stats and hashrate is None):        # None: a miner that does not tell its hashrate
+        if k.preparing():                          # the miner itself does not run yet
+            t["stall"] = 0
+        elif hashrate or (stats and hashrate is None):        # None: a miner that does not tell its hashrate
             t.update(good=t["good"] + 1, stall=0, outside=False)
         else:
             t["stall"] = t["stall"] + 1 if size == t["size"] else 0                  # growing: still downloading

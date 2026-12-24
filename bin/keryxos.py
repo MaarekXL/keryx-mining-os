@@ -2,12 +2,14 @@
 import fcntl
 import gzip
 import hashlib
+import http.client
 import json
 import os
 import re
 import secrets
 import shutil
 import socket
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -16,6 +18,7 @@ import time
 import urllib.parse
 import urllib.request
 import zipfile
+from typing import Any
 
 ROOT = os.environ.get("KERYX_ROOT", "")            # only set by the tests, to run everything inside a temp folder
 OPT = ROOT + "/opt/keryx"
@@ -398,6 +401,148 @@ def _missing_gb(models):
         todo += left if left > gb * 0.03 else 0     # the sizes above are rounded: a complete model needs nothing more
     left = todo - _new_models_gb() if todo else 0.0
     return left if left > todo * 0.03 else 0.0
+
+
+class _Download:
+    """A big file on the model mirror, read from front to back. Goes on where it was if the connection breaks."""
+    RETRIES, PAUSE = 6, 10
+
+    def __init__(self, url, size):
+        self.url, self.size, self.pos, self.fails = url, size, 0, 0
+        self.r: Any = None
+
+    def _open(self):
+        req = urllib.request.Request(self.url, headers={"User-Agent": UA["User-Agent"], "Range": f"bytes={self.pos}-"})
+        self.r = urllib.request.urlopen(req, timeout=60)
+        u = urllib.parse.urlparse(self.r.geturl())
+        if (u.scheme, u.hostname) != ("https", "huggingface.co") and not (u.scheme == "https" and (u.hostname or "").endswith(".hf.co")):
+            _check_host(self.r.geturl())
+        total = str(self.r.headers.get("Content-Range")).rpartition("/")[2]
+        if self.r.status != 206 or total != str(self.size):
+            raise RuntimeError(f"{self.url} is not the file that was expected")
+
+    def read(self, n):
+        """1 to n bytes, b"" at the end."""
+        while self.pos < self.size:
+            try:
+                if not self.r:
+                    self._open()
+                data = self.r.read(min(n, self.size - self.pos))
+                if not data:
+                    raise OSError("the connection was closed")
+                self.pos, self.fails = self.pos + len(data), 0
+                return data
+            except (OSError, http.client.HTTPException) as e:
+                self.close()
+                self.fails += 1
+                if self.fails >= self.RETRIES:
+                    raise
+                log(f"download interrupted ({e}), going on in {self.PAUSE} seconds")
+                time.sleep(self.PAUSE)
+        return b""
+
+    def exactly(self, n):
+        out = b""
+        while len(out) < n:
+            data = self.read(n - len(out))
+            if not data:
+                raise RuntimeError(f"{self.url} ends too early")
+            out += data
+        return out
+
+    def seek(self, pos):
+        if pos != self.pos:
+            self.close()
+            self.pos = pos
+
+    def close(self):
+        if self.r:
+            self.r.close()
+        self.r = None
+
+
+def _files_in_zip(d):
+    """[(start, size, name)] of the files in a zip on the mirror. They are stored there without compression, so a file
+    can be read, and a broken download continued, without the whole archive."""
+    out: list[tuple[int, int, str]] = []
+    while True:
+        head = d.exactly(4)
+        if head != b"PK\3\4":                       # the list of contents follows
+            return out
+        flags, method, _, _, _, packed, size, n_name, n_extra = struct.unpack("<2x2H2H3I2H", d.exactly(26))
+        name, extra = d.exactly(n_name).decode("utf-8", "replace"), d.exactly(n_extra)
+        while len(extra) >= 4:
+            kind, n = struct.unpack("<2H", extra[:4])
+            if kind == 1 and size == 0xFFFFFFFF and n >= 8:                   # zip64
+                size = packed = struct.unpack("<Q", extra[4:12])[0]
+            extra = extra[4 + n:]
+        if flags & 9 or method or packed != size:
+            raise RuntimeError(f"{d.url} is packed in a way that is not supported")
+        out.append((d.pos, size, os.path.basename(name)))
+        d.seek(d.pos + size)
+
+
+def _fetch_model_file(url, f, folder):
+    """One file of the mirror (a zip or the model itself) into the folder of the model."""
+    d = _Download(url + f["file"], f["size"])
+    try:
+        parts = _files_in_zip(d) if f["file"].endswith(".zip") else [(0, f["size"], os.path.basename(f["file"]))]
+        parts = [(start, size, os.path.join(folder, name)) for start, size, name in parts if re.fullmatch(r"[\w-][\w.-]*\.gguf", name)]
+        if not parts:
+            raise RuntimeError(f"{d.url} has no model in it")
+        if all(os.path.isfile(path) and os.path.getsize(path) == size for _, size, path in parts):
+            return                                 # complete: the miner checks it itself before it uses it
+        os.makedirs(folder, exist_ok=True)
+        sha, told, name = hashlib.sha256(), time.monotonic(), os.path.basename(folder)
+        log(f"downloading the AI model {name} ({f['size'] / 1e9:.1f} GB) from {urllib.parse.urlparse(url).hostname}")
+        d.seek(0)
+        for start, size, path in parts:
+            while d.pos < start:
+                sha.update(d.read(min(start - d.pos, 1 << 20)))
+            with open(path, "ab+") as out:         # goes on with what is there, also if the miner has downloaded that
+                if out.tell() > size:
+                    out.truncate(0)
+                out.seek(0)
+                for data in iter(lambda: out.read(1 << 20), b""):
+                    sha.update(data)
+                d.seek(start + out.tell())
+                while d.pos < start + size:
+                    data = d.read(min(start + size - d.pos, 1 << 20))
+                    out.write(data)
+                    sha.update(data)
+                    if time.monotonic() - told > 60:
+                        told = time.monotonic()
+                        log(f"AI model {name}: {100 * d.pos // d.size} %")
+        for data in iter(lambda: d.read(1 << 20), b""):
+            sha.update(data)
+        if sha.hexdigest() != f["sha256"]:
+            for _, _, path in parts:
+                os.remove(path)
+            raise RuntimeError(f"checksum mismatch for the AI model {name}")
+        log(f"AI model {name}: checksum OK")
+    finally:
+        d.close()
+
+
+def fetch_models(rigcfg):
+    """Just before the miner starts: download the models it needs from the mirror of the miner's makers. The miner would
+    get them itself, but only from one server, which does not always answer. What is missing after this is left to it."""
+    m, st = miner_profile(rigcfg=rigcfg)[1], state()
+    url, known = m.get("models_url"), m.get("models") or {}
+    if ROOT:                                       # tests never download from the real mirror
+        url = os.environ.get("KERYX_TEST_MODELS_URL")
+    # a later miner may use other models. Which ones it wants is also not known with a tier in the extra arguments
+    if not url or vtuple(st.get("miner_version") or "") != vtuple(TIER_MODELS_OF) or _tier_in_extra_args(rigcfg) or not _cards(rigcfg) \
+            or ((rigcfg.get("tier") or "auto") == "auto" and not auto_tier(rigcfg)):
+        return
+    needed = _with_old(setup_models(rigcfg, models_free_gb()))
+    if _missing_gb(needed) + 1 > models_free_gb():
+        return                                     # see rig_note()
+    for _, _, _, name in needed:
+        folder = os.path.join(MODELS, name)
+        if not os.path.exists(folder + "/.ok"):    # the miner's mark: complete and checked
+            for f in known.get(name, []):
+                _fetch_model_file(url, f, folder)
 
 
 def auto_tier(rigcfg, free_gb=None):
@@ -897,6 +1042,97 @@ def node_is_here(rigcfg):
     return rigcfg.get("node_host") in ("127.0.0.1", "localhost", "::1")
 
 
+def _varint(data, i):
+    n = shift = 0
+    while True:
+        n, shift, i = n | (data[i] & 0x7F) << shift, shift + 7, i + 1
+        if not data[i - 1] & 0x80:
+            return n, i
+
+
+def _fields(data):
+    """{number: value} of a protobuf message."""
+    out, i = {}, 0
+    while i < len(data):
+        key, i = _varint(data, i)
+        if key & 7 == 0:
+            out[key >> 3], i = _varint(data, i)
+        else:
+            n, i = {1: (8, i), 5: (4, i)}.get(key & 7) or _varint(data, i)
+            out[key >> 3], i = data[i:i + n], i + n
+    return out
+
+
+def node_sync(server, timeout=5):
+    """(True if the node has caught up with the network, height it has reached), or None if it does not tell. Asks the
+    node on the address the miner uses, over gRPC (HTTP/2): one fixed request, for which Python has no library here."""
+    u = urllib.parse.urlparse(server)
+    if u.scheme != "grpc" or not u.hostname:
+        return None
+
+    def frame(kind, flags, stream, data=b""):
+        return struct.pack(">I", len(data))[1:] + struct.pack(">BBI", kind, flags, stream) + data
+
+    end = time.monotonic() + timeout
+    try:
+        with socket.create_connection((u.hostname, u.port or 22110), timeout=timeout) as s, s.makefile("rb") as f:
+            head = b"".join(b"\0" + bytes([len(a)]) + a.encode() + bytes([len(b)]) + b.encode() for a, b in (
+                (":method", "POST"), (":scheme", "http"), (":path", "/protowire.RPC/MessageStream"), (":authority", "node"),
+                ("content-type", "application/grpc"), ("te", "trailers")))
+            ask = b"\xa2\x44\0"                    # field 1092, empty: getServerInfoRequest
+            s.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + frame(4, 0, 0) + frame(1, 4, 1, head)
+                      + frame(0, 0, 1, b"\0" + struct.pack(">I", len(ask)) + ask))
+            got = b""
+            while time.monotonic() < end:
+                s.settimeout(max(0.1, end - time.monotonic()))
+                size, kind, flags, stream = struct.unpack(">I", b"\0" + f.read(3))[0], *struct.unpack(">BBI", f.read(6))
+                data = f.read(size)
+                if kind == 4 and not flags & 1:    # settings
+                    s.sendall(frame(4, 1, 0))
+                elif kind == 6 and not flags & 1:  # ping
+                    s.sendall(frame(6, 1, 0, data))
+                elif kind in (3, 7) or (kind == 1 and flags & 1):                 # refused
+                    return None
+                elif kind == 0 and stream == 1:
+                    got += data[1:len(data) - data[0]] if flags & 8 else data
+                    if len(got) >= 5 and len(got) >= 5 + struct.unpack(">I", got[1:5])[0]:
+                        info = _fields(_fields(got[5:5 + struct.unpack(">I", got[1:5])[0]])[1093])
+                        return None if 1000 in info else (bool(info.get(6)), int(info.get(7, 0)))
+    except (OSError, ValueError, LookupError, TypeError, struct.error):
+        pass
+    return None
+
+
+def waits_for_node(rigcfg):
+    """Solo mining: whether the miner should not start before the node has caught up with the network. It takes the
+    height of the node for that of the network: from one that has just begun it would download models for years ago."""
+    return rigcfg.get("mode") == "solo" and "--mine-when-not-synced" not in str(rigcfg.get("extra_args") or "").split()
+
+
+def preparing():
+    """True while the start script still waits for something or downloads the AI models: the service runs, the miner not yet."""
+    if os.environ.get("KERYX_TEST_NO_SYSTEMD") == "1":
+        pid = load_json(VAR + "/test-miner.pid").get("pid")
+    else:
+        pid = subprocess.run(["systemctl", "show", "-p", "MainPID", "--value", "keryx-miner"], capture_output=True, text=True).stdout.strip()
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+            return any(os.path.basename(a) == b"keryx-miner-run" for a in f.read().split(b"\0"))
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def preparing_note():
+    """What the start script is waiting for, else ""."""
+    if not preparing():
+        return ""
+    cfg = rig()
+    sync = node_sync(cfg.get("server") or "", 3) if waits_for_node(cfg) else None
+    if sync and not sync[0]:
+        return "The Keryx node is still catching up with the network. The miner starts by itself when it is done, this can take hours."
+    return "The miner is being prepared. If its AI model is not there yet, it is downloaded first, which can take hours."
+
+
 class NodeWatch:
     """Solo mining: the version of the node, which both miners write to their log when they connect. The log is packed
     away every day while a miner runs for weeks, so keryx-control looks at the new lines once a minute and the last
@@ -975,6 +1211,9 @@ def rig_note():
     too_old, newer = node_problem(), node_note()
     if too_old:
         return f"{too_old} {newer}".rstrip()
+    waiting = preparing_note()
+    if waiting:
+        return f"{waiting} {newer}".rstrip()
     if not gpu_vram() or _tier_in_extra_args(cfg):
         return newer
     needed = _with_old(setup_models(cfg, models_free_gb()))
